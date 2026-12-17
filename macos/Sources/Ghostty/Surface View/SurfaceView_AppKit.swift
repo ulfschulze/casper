@@ -925,10 +925,7 @@ extension Ghostty {
         }
 
         override func mouseDown(with event: NSEvent) {
-            casperPrepareMouseDown(event)
-            guard let surface = self.surface else { return }
-            let mods = Ghostty.ghosttyMods(CasperQuickLookPolicy.coreLinkMouseFlags(from: event.modifierFlags))
-            ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
+            casperHandleLeftMouseDown(event)
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -944,8 +941,7 @@ extension Ghostty {
 
             // If we have an active surface, report the event
             guard let surface = self.surface else { return }
-            let mods = Ghostty.ghosttyMods(CasperQuickLookPolicy.coreLinkMouseFlags(from: event.modifierFlags))
-            ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, mods)
+            casperHandleLeftMouseUp(event)
 
             // Release pressure
             ghostty_surface_mouse_pressure(surface, 0, 0)
@@ -2323,6 +2319,7 @@ extension Ghostty.SurfaceView {
 
         if let content {
             DispatchQueue.main.async {
+                self.casperAttention = nil
                 // Dropped text is untrusted, so it goes through the same
                 // paste protection as a clipboard paste.
                 self.surfaceModel?.pasteText(content)

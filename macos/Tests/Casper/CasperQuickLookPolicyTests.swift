@@ -73,4 +73,44 @@ struct CasperQuickLookPolicyTests {
         #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command]) == [.command])
         #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option, .shift]) == [.command, .option, .shift])
     }
+
+    @Test
+    func preservesOptionWhenMouseCapturedUnlessShiftBypassHeld() {
+        #expect(
+            CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option], mouseCaptured: true)
+                == [.command, .option]
+        )
+        #expect(
+            CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option, .shift], mouseCaptured: true)
+                == [.command, .shift]
+        )
+        #expect(!CasperQuickLookPolicy.isQuickLookModifiers([.command, .option], mouseCaptured: true))
+        #expect(CasperQuickLookPolicy.isQuickLookModifiers([.command, .option, .shift], mouseCaptured: true))
+    }
+
+    @Test @MainActor
+    func bindsQuickLookDecisionToClickContextIndependentOfGlobalFlags() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appending(path: "doc.md")
+        try Data("hello".utf8).write(to: file)
+        let canonical = UntrustedURL.canonicalFilesystemPath(for: file.path)
+
+        #expect(CasperQuickLookController.resolvedClickPreview(for: file) == nil)
+
+        let matched = CasperQuickLookController.withClickContext(modifiers: [.command, .option]) {
+            CasperQuickLookController.resolvedClickPreview(for: file)
+        }
+        #expect(matched?.url.path == canonical)
+
+        let cmdOnly = CasperQuickLookController.withClickContext(modifiers: [.command]) {
+            CasperQuickLookController.resolvedClickPreview(for: file)
+        }
+        #expect(cmdOnly == nil)
+
+        #expect(CasperQuickLookController.resolvedClickPreview(for: file) == nil)
+    }
 }

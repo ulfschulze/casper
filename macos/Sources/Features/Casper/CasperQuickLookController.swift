@@ -1,16 +1,25 @@
 import AppKit
+import GhosttyKit
 import QuickLookUI
 
 enum CasperQuickLookPolicy {
     static let previewModifiers: NSEvent.ModifierFlags = [.command, .option]
+    static let capturedPreviewModifiers: NSEvent.ModifierFlags = [.command, .option, .shift]
 
-    static func isQuickLookModifiers(_ flags: NSEvent.ModifierFlags) -> Bool {
+    static func isQuickLookModifiers(
+        _ flags: NSEvent.ModifierFlags,
+        mouseCaptured: Bool = false
+    ) -> Bool {
         let relevant = flags.intersection([.command, .option, .control, .shift])
-        return relevant == previewModifiers
+        return relevant == (mouseCaptured ? capturedPreviewModifiers : previewModifiers)
     }
 
-    static func shouldPreview(url: URL, modifiers: NSEvent.ModifierFlags) -> Bool {
-        guard isQuickLookModifiers(modifiers) else { return false }
+    static func shouldPreview(
+        url: URL,
+        modifiers: NSEvent.ModifierFlags,
+        mouseCaptured: Bool = false
+    ) -> Bool {
+        guard isQuickLookModifiers(modifiers, mouseCaptured: mouseCaptured) else { return false }
         return previewURL(for: url) != nil
     }
 
@@ -32,48 +41,122 @@ enum CasperQuickLookPolicy {
         return canonical
     }
 
-    /// Strips `.option` when Option+Cmd is held on mouse link actions so Ghostty's core
-    /// (which checks exact `Cmd` equality) still resolves both OSC 8 and bare links.
-    static func coreLinkMouseFlags(from flags: NSEvent.ModifierFlags) -> NSEvent.ModifierFlags {
-        isQuickLookModifiers(flags) ? flags.subtracting(.option) : flags
+    /// Strips `.option` on the QuickLook chord so Ghostty's core (which checks exact `Cmd`
+    /// equality, or `Shift+Cmd` under mouse capture) resolves both OSC 8 and bare links.
+    static func coreLinkMouseFlags(
+        from flags: NSEvent.ModifierFlags,
+        mouseCaptured: Bool = false
+    ) -> NSEvent.ModifierFlags {
+        isQuickLookModifiers(flags, mouseCaptured: mouseCaptured) ? flags.subtracting(.option) : flags
     }
 }
 
 @MainActor
 final class CasperQuickLookController: NSObject, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
-    static let shared = CasperQuickLookController()
-
-    private var previewItem: URL?
-
-    nonisolated static func handleIfRequested(_ url: URL) -> Bool {
-        guard CasperQuickLookPolicy.isQuickLookModifiers(NSEvent.modifierFlags),
-              let canonical = CasperQuickLookPolicy.previewURL(for: url) else {
-            return false
-        }
-
-        // Open-URL callbacks hold Ghostty's renderer mutex; defer QuickLook UI to main loop.
-        DispatchQueue.main.async {
-            Self.shared.preview(canonical)
-        }
-        return true
+    struct ClickContext {
+        let modifierFlags: NSEvent.ModifierFlags
+        let mouseCaptured: Bool
+        weak var controller: BaseTerminalController?
     }
 
-    func preview(_ url: URL) {
+    static let shared = CasperQuickLookController()
+
+    private static var activeClickContext: ClickContext?
+
+    private var previewItem: URL?
+    private weak var activeController: BaseTerminalController?
+    private weak var controllingPanel: QLPreviewPanel?
+    private var isPresentingPanel = false
+
+    static func withClickContext<T>(
+        modifiers: NSEvent.ModifierFlags,
+        mouseCaptured: Bool = false,
+        controller: BaseTerminalController? = nil,
+        _ body: () -> T
+    ) -> T {
+        let previous = activeClickContext
+        activeClickContext = ClickContext(
+            modifierFlags: modifiers,
+            mouseCaptured: mouseCaptured,
+            controller: controller
+        )
+        defer { activeClickContext = previous }
+        return body()
+    }
+
+    static func resolvedClickPreview(for url: URL) -> (url: URL, controller: BaseTerminalController?)? {
+        guard let context = activeClickContext,
+              CasperQuickLookPolicy.shouldPreview(
+                  url: url,
+                  modifiers: context.modifierFlags,
+                  mouseCaptured: context.mouseCaptured
+              ),
+              let canonical = CasperQuickLookPolicy.previewURL(for: url) else {
+            return nil
+        }
+        return (canonical, context.controller)
+    }
+
+    /// Evaluates whether the active click context should route `url` to QuickLook.
+    nonisolated static func handleIfRequested(_ url: URL) -> Bool {
+        guard Thread.isMainThread else { return false }
+        return MainActor.assumeIsolated {
+            guard let target = resolvedClickPreview(for: url) else {
+                return false
+            }
+
+            // Open-URL callbacks hold Ghostty's renderer mutex; defer QuickLook UI to main loop.
+            DispatchQueue.main.async {
+                Self.shared.preview(target.url, from: target.controller)
+            }
+            return true
+        }
+    }
+
+    func preview(_ url: URL, from controller: BaseTerminalController? = nil) {
         guard let canonical = CasperQuickLookPolicy.previewURL(for: url) else { return }
         previewItem = canonical
+        activeController = controller
         guard let panel = QLPreviewPanel.shared() else { return }
-        panel.dataSource = self
-        panel.delegate = self
-        panel.reloadData()
+
+        isPresentingPanel = true
+        defer { isPresentingPanel = false }
+
+        if controllingPanel === panel {
+            panel.reloadData()
+            panel.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        // Only mutate dataSource/delegate inside beginPreviewPanelControl per QLPreviewPanel contract.
+        controller?.window?.makeKeyAndOrderFront(nil)
         panel.makeKeyAndOrderFront(nil)
+        if controllingPanel !== panel {
+            panel.updateController()
+        }
+    }
+
+    func shouldAcceptControl(for controller: BaseTerminalController) -> Bool {
+        guard previewItem != nil else { return false }
+        return activeController == nil || activeController === controller
+    }
+
+    func ownsPreview(for controller: BaseTerminalController) -> Bool {
+        guard activeController === controller else { return false }
+        return isPresentingPanel || controllingPanel != nil
     }
 
     func beginControl(of panel: QLPreviewPanel) {
+        controllingPanel = panel
         panel.dataSource = self
         panel.delegate = self
+        panel.reloadData()
     }
 
     func endControl(of panel: QLPreviewPanel) {
+        if controllingPanel === panel {
+            controllingPanel = nil
+        }
         if panel.dataSource === self {
             panel.dataSource = nil
         }
@@ -102,6 +185,7 @@ final class CasperQuickLookController: NSObject, QLPreviewPanelDataSource, QLPre
         if event.keyCode == 49 || event.keyCode == 53 {
             MainActor.assumeIsolated {
                 panel.orderOut(nil)
+                activeController?.window?.makeKeyAndOrderFront(nil)
             }
             return true
         }
@@ -111,7 +195,7 @@ final class CasperQuickLookController: NSObject, QLPreviewPanelDataSource, QLPre
 
 extension BaseTerminalController {
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool {
-        true
+        CasperQuickLookController.shared.shouldAcceptControl(for: self)
     }
 
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
@@ -125,9 +209,16 @@ extension BaseTerminalController {
 
 extension Ghostty.SurfaceView {
     func casperSendMousePos(_ pos: CGPoint, modifierFlags: NSEvent.ModifierFlags) {
-        casperQuickLookModifierActive = CasperQuickLookPolicy.isQuickLookModifiers(modifierFlags)
+        let captured = surfaceModel?.mouseCaptured ?? false
+        casperQuickLookModifierActive = CasperQuickLookPolicy.isQuickLookModifiers(
+            modifierFlags,
+            mouseCaptured: captured
+        )
         guard let surfaceModel else { return }
-        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(from: modifierFlags)
+        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
+            from: modifierFlags,
+            mouseCaptured: captured
+        )
         let mouseEvent = Ghostty.Input.MousePosEvent(
             x: pos.x,
             y: frame.height - pos.y,
@@ -136,17 +227,69 @@ extension Ghostty.SurfaceView {
         surfaceModel.sendMousePos(mouseEvent)
     }
 
-    func casperPrepareMouseDown(_ event: NSEvent) {
+    func casperHandleLeftMouseDown(_ event: NSEvent) {
         casperAttention = nil
-        guard CasperQuickLookPolicy.isQuickLookModifiers(event.modifierFlags) else { return }
-        let pos = convert(event.locationInWindow, from: nil)
-        casperSendMousePos(pos, modifierFlags: event.modifierFlags)
+        guard let surface = self.surface else { return }
+        let captured = surfaceModel?.mouseCaptured ?? false
+        if CasperQuickLookPolicy.isQuickLookModifiers(event.modifierFlags, mouseCaptured: captured) {
+            let pos = convert(event.locationInWindow, from: nil)
+            if hoverUrl == nil {
+                casperForceLinkRefresh(at: pos, modifierFlags: event.modifierFlags, mouseCaptured: captured)
+            } else {
+                casperSendMousePos(pos, modifierFlags: event.modifierFlags)
+            }
+        }
+        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
+            from: event.modifierFlags,
+            mouseCaptured: captured
+        )
+        let mods = Ghostty.ghosttyMods(coreFlags)
+        ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
+    }
+
+    func casperHandleLeftMouseUp(_ event: NSEvent) {
+        guard let surface = self.surface else { return }
+        let captured = surfaceModel?.mouseCaptured ?? false
+        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
+            from: event.modifierFlags,
+            mouseCaptured: captured
+        )
+        let mods = Ghostty.ghosttyMods(coreFlags)
+        let controller = BaseTerminalController.controller(owning: self)
+        CasperQuickLookController.withClickContext(
+            modifiers: event.modifierFlags,
+            mouseCaptured: captured,
+            controller: controller
+        ) {
+            ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, mods)
+        }
     }
 
     func casperSyncQuickLookModifiers(_ flags: NSEvent.ModifierFlags) {
-        let active = CasperQuickLookPolicy.isQuickLookModifiers(flags)
+        let captured = surfaceModel?.mouseCaptured ?? false
+        let active = CasperQuickLookPolicy.isQuickLookModifiers(flags, mouseCaptured: captured)
         casperQuickLookModifierActive = active
-        guard active, mouseOverSurface, let pos = mouseLocationInSurface else { return }
-        casperSendMousePos(pos, modifierFlags: flags)
+        guard active,
+              mouseOverSurface,
+              NSEvent.pressedMouseButtons == 0,
+              let pos = mouseLocationInSurface else {
+            return
+        }
+        casperForceLinkRefresh(at: pos, modifierFlags: flags, mouseCaptured: captured)
+    }
+
+    private func casperForceLinkRefresh(
+        at pos: CGPoint,
+        modifierFlags: NSEvent.ModifierFlags,
+        mouseCaptured: Bool
+    ) {
+        guard let surfaceModel else { return }
+        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
+            from: modifierFlags,
+            mouseCaptured: mouseCaptured
+        )
+        // Reset core cursor_pos (<1px dedup in embedded.zig) and cached link_point before re-sending.
+        surfaceModel.sendMousePos(.init(x: -1, y: -1, mods: .init(nsFlags: coreFlags)))
+        surfaceModel.sendMousePos(.init(x: pos.x, y: frame.height - pos.y, mods: .init(nsFlags: coreFlags)))
     }
 }

@@ -25,8 +25,8 @@ enum CasperAttentionKind: Equatable, Sendable {
     var priority: Int {
         switch self {
         case .done: 1
-        case .needsInput: 2
-        case .error: 3
+        case .error: 2
+        case .needsInput: 3
         }
     }
 }
@@ -80,25 +80,44 @@ enum CasperPaneTitle {
 enum CasperAttentionClassifier {
     static let minimumCommandDurationSeconds: Double = 3.0
 
-    private static let errorTerms = [
-        "error", "failed", "failure", "crash", "crashed", "denied", "abort", "exception", "fatal",
+    private static let negatedErrorPattern = try! NSRegularExpression(
+        pattern: #"\b(?:0|zero|no|without)\s+(?:errors?|failures?|failed|crashes?|exceptions?)\b|\berror[- ]free\b|\b(?:fixed|resolved|prevented)\s+(?:(?:a|an|the)\s+)?(?:errors?|failures?|crash(?:es)?|exceptions?)\b"#,
+        options: .caseInsensitive
+    )
+
+    private static let inputPhrases = [
+        "needs input", "need input", "your input", "waiting for", "action required",
     ]
-    private static let inputTerms = [
-        "input", "approv", "confirm", "permission", "question", "waiting", "prompt", "blocked", "decision",
+    private static let inputWords: Set<String> = [
+        "approval", "approve", "confirm", "confirmation", "permission",
+        "question", "waiting", "prompt", "blocked", "decision",
     ]
-    private static let doneTerms = [
-        "done", "finished", "succeeded", "complete", "completed", "passed", "ready",
+    private static let errorWords: Set<String> = [
+        "error", "errors", "failed", "failure", "failures",
+        "crash", "crashed", "denied", "abort", "aborted", "exception", "fatal", "panic", "panicked",
+    ]
+    private static let doneWords: Set<String> = [
+        "done", "finished", "succeeded", "success", "complete", "completed", "passed", "pass", "ready",
     ]
 
     static func classifyNotification(title: String, body: String) -> CasperAttentionKind {
-        let combined = "\(title) \(body)".lowercased()
-        if errorTerms.contains(where: combined.contains) {
-            return .error
-        }
-        if inputTerms.contains(where: combined.contains) {
+        let lowered = "\(title) \(body)".lowercased()
+        let fullRange = NSRange(lowered.startIndex..., in: lowered)
+        let hadNegatedError = negatedErrorPattern.firstMatch(in: lowered, range: fullRange) != nil
+        let sanitized = negatedErrorPattern.stringByReplacingMatches(
+            in: lowered,
+            range: fullRange,
+            withTemplate: " "
+        )
+        let tokens = wordTokens(in: sanitized)
+
+        if inputPhrases.contains(where: sanitized.contains) || !tokens.isDisjoint(with: inputWords) {
             return .needsInput
         }
-        if doneTerms.contains(where: combined.contains) {
+        if !tokens.isDisjoint(with: errorWords) {
+            return .error
+        }
+        if !tokens.isDisjoint(with: doneWords) || hadNegatedError {
             return .done
         }
         return .needsInput
@@ -112,6 +131,23 @@ enum CasperAttentionClassifier {
     static func merged(current: CasperAttentionKind?, incoming: CasperAttentionKind) -> CasperAttentionKind {
         guard let current else { return incoming }
         return incoming.priority >= current.priority ? incoming : current
+    }
+
+    private static func wordTokens(in text: String) -> Set<String> {
+        var result: Set<String> = []
+        var current = ""
+        for scalar in text.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                current.unicodeScalars.append(scalar)
+            } else if !current.isEmpty {
+                result.insert(current)
+                current.removeAll(keepingCapacity: true)
+            }
+        }
+        if !current.isEmpty {
+            result.insert(current)
+        }
+        return result
     }
 }
 

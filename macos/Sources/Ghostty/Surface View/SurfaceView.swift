@@ -206,6 +206,11 @@ extension Ghostty {
             .onAppear {
                 windowFocus = surfaceView.window?.isKeyWindow ?? true
             }
+            .onChange(of: isActivePane) { active in
+                if active {
+                    surfaceView.casperAttention = nil
+                }
+            }
         }
     }
 

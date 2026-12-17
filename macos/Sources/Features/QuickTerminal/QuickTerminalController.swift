@@ -172,9 +172,9 @@ class QuickTerminalController: BaseTerminalController {
         // ensures we don't run logic twice.
         guard visible else { return }
 
-        // We don't animate out if there is a modal sheet being shown currently.
-        // This lets us show alerts without causing the window to disappear.
+        // We don't animate out if there is a modal sheet or QuickLook preview being shown currently.
         guard window?.attachedSheet == nil else { return }
+        guard !CasperQuickLookController.shared.ownsPreview(for: self) else { return }
 
         // If our app is still active, then it means that we're switching
         // to another window within our app, so we remove the previous app

@@ -54,11 +54,16 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 24, maxWidth: .infinity, alignment: .leading)
 
                 if let attention = activeAttention {
-                    CasperAttentionPill(kind: attention)
-                        .fixedSize()
+                    ViewThatFits(in: .horizontal) {
+                        CasperAttentionPill(kind: attention)
+                            .fixedSize()
+                        CasperAttentionPill(kind: attention, compact: true)
+                            .fixedSize()
+                    }
+                    .layoutPriority(1)
                 }
             }
             .frame(maxHeight: .infinity)
@@ -68,6 +73,7 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
         .padding(.leading, showDragHandle ? 5 : 9)
         .padding(.trailing, 9)
         .frame(height: headerHeight)
+        .clipped()
         .background(headerBackground)
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -81,6 +87,7 @@ struct CasperAttentionPill: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let kind: CasperAttentionKind
+    var compact: Bool = false
 
     private var accent: Color {
         CasperTokens.accent(for: kind, scheme: colorScheme)
@@ -98,11 +105,13 @@ struct CasperAttentionPill: View {
             Image(systemName: kind.symbolName)
                 .font(.system(size: kind == .needsInput ? 6.5 : 8.5, weight: .semibold))
                 .foregroundStyle(accent)
-            Text(verbatim: kind.label)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(accent)
+            if !compact {
+                Text(verbatim: kind.label)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
         }
-        .padding(.horizontal, 7)
+        .padding(.horizontal, compact ? 5 : 7)
         .padding(.vertical, 2)
         .background(
             Capsule()
