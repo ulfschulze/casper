@@ -8,7 +8,7 @@ struct URLHoverBanner: View {
     let url: String
 
     private var displayedURL: String {
-        UntrustedURL(url).displayString
+        CasperActionURL.previewText(for: url) ?? UntrustedURL(url).displayString
     }
 
     var body: some View {
