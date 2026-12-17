@@ -35,11 +35,15 @@ class UpdateController {
         )
     }
 
+    private static let updatesDisabledInCasper = true
+
     /// Start the updater.
     ///
     /// This must be called before the updater can check for updates. If starting fails,
     /// the error will be shown to the user.
     func startUpdater() {
+        // Casper is a local fork; never let upstream Sparkle overwrite it.
+        if Self.updatesDisabledInCasper { return }
         do {
             try updater.start()
         } catch {
@@ -60,6 +64,7 @@ class UpdateController {
     ///
     /// This is typically connected to a menu item action.
     func checkForUpdates() {
+        if Self.updatesDisabledInCasper { return }
         // If we're already idle, then just check for updates immediately.
         if viewModel.state == .idle {
             updater.checkForUpdates()
