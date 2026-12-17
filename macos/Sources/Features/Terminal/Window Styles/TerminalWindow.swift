@@ -116,6 +116,8 @@ class TerminalWindow: NSWindow {
         // title immediately rather than on another event loop tick (see #5934)
         if let title = derivedConfig.title {
             self.title = title
+        } else {
+            self.title = CasperBranding.rebrandTitle(self.title)
         }
 
         // If window decorations are disabled, remove our title

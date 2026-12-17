@@ -15,19 +15,20 @@ import casper_install
 
 class CasperInstallTests(unittest.TestCase):
     def test_refuses_adhoc_or_wrong_team_for_install(self) -> None:
-        args_adhoc = casper_install.parse_args(["--allow-adhoc"])
-        with self.assertRaises(ValueError):
-            casper_install.validate_signing_args(args_adhoc)
+        with mock.patch.dict(os.environ, {"CASPER_TEAM_ID": "", "CASPER_ALLOW_ADHOC": ""}):
+            args_adhoc = casper_install.parse_args(["--allow-adhoc"])
+            with self.assertRaises(ValueError):
+                casper_install.validate_signing_args(args_adhoc)
 
-        args_wrong = casper_install.parse_args(["--team-id", "WRONGTEAM1"])
-        with self.assertRaises(ValueError):
-            casper_install.validate_signing_args(args_wrong)
+            args_wrong = casper_install.parse_args(["--team-id", "WRONGTEAM1"])
+            with self.assertRaises(ValueError):
+                casper_install.validate_signing_args(args_wrong)
 
-        args_build_only = casper_install.parse_args(["--build-only", "--allow-adhoc"])
-        casper_install.validate_signing_args(args_build_only)
+            args_build_only = casper_install.parse_args(["--build-only", "--allow-adhoc"])
+            casper_install.validate_signing_args(args_build_only)
 
-        args_locked = casper_install.parse_args(["--team-id", casper_install.LOCKED_INSTALL_TEAM_ID])
-        casper_install.validate_signing_args(args_locked)
+            args_locked = casper_install.parse_args(["--team-id", casper_install.LOCKED_INSTALL_TEAM_ID])
+            casper_install.validate_signing_args(args_locked)
 
     def test_refuses_running_from_inside_casper(self) -> None:
         with mock.patch.dict(os.environ, {"__CFBundleIdentifier": casper_install.BUNDLE_ID}):
@@ -159,11 +160,9 @@ class CasperInstallTests(unittest.TestCase):
             def fake_stamp(
                 _src: Path,
                 _dst: Path,
-                _icns: Path,
-                _sha: str,
-                themes_source_dir: Path | None = None,
+                stamp: casper_install.BundleStampSpec,
             ) -> None:
-                self.assertEqual(themes_source_dir, repo_root / "macos" / "Casper" / "Themes")
+                self.assertEqual(stamp.themes_source_dir, repo_root / "macos" / "Casper" / "Themes")
                 events.append("stamp")
 
             def fake_sign(_app: Path, _spec: casper_install.SigningSpec) -> None:
@@ -220,6 +219,35 @@ class CasperInstallTests(unittest.TestCase):
                 stamped["NSServices"][0]["NSMenuItem"]["default"],
                 "New Casper Window Here",
             )
+
+    def test_stamp_casper_bundle_removes_source_app_and_dock_plugin(self) -> None:
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "Ghostty.app"
+            dst = root / "Casper.app"
+            (src / "Contents" / "Resources").mkdir(parents=True)
+            (src / "Contents" / "PlugIns" / "DockTilePlugin.plugin").mkdir(parents=True)
+            (src / "Contents" / "Resources" / "Ghostty.icns").write_bytes(b"old")
+            with (src / "Contents" / "Info.plist").open("wb") as fh:
+                plistlib.dump({"CFBundleIdentifier": "com.mitchellh.ghostty"}, fh)
+            icns = root / "Casper.icns"
+            icns.write_bytes(b"new-icns")
+
+            with mock.patch.object(casper_install, "unregister_from_launch_services") as mock_unreg:
+                casper_install.stamp_casper_bundle(
+                    src,
+                    dst,
+                    casper_install.BundleStampSpec(icns_path=icns, commit_sha="abc123456"),
+                )
+
+            mock_unreg.assert_called_once_with(src)
+            self.assertFalse(src.exists())
+            self.assertTrue(dst.is_dir())
+            self.assertFalse((dst / "Contents" / "PlugIns" / "DockTilePlugin.plugin").exists())
+            self.assertFalse((dst / "Contents" / "Resources" / "Ghostty.icns").exists())
+            self.assertEqual((dst / "Contents" / "Resources" / "Casper.icns").read_bytes(), b"new-icns")
 
 
 if __name__ == "__main__":

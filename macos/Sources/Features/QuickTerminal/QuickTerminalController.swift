@@ -111,6 +111,7 @@ class QuickTerminalController: BaseTerminalController {
     override func windowDidLoad() {
         super.windowDidLoad()
         guard let window = self.window else { return }
+        window.title = CasperBranding.rebrandTitle(window.title)
 
         // The controller is the window delegate so we can detect events such as
         // window close so we can animate out.

@@ -47,6 +47,13 @@ class SigningSpec:
     allow_adhoc: bool
 
 
+@dataclass(frozen=True)
+class BundleStampSpec:
+    icns_path: Path
+    commit_sha: str
+    themes_source_dir: Path | None = None
+
+
 def run(
     cmd: list[str],
     *,
@@ -242,29 +249,31 @@ def install_bundled_themes(themes_source_dir: Path, resources_dir: Path) -> None
 def stamp_casper_bundle(
     source_app: Path,
     dest_app: Path,
-    icns_path: Path,
-    commit_sha: str,
-    themes_source_dir: Path | None = None,
+    stamp: BundleStampSpec,
 ) -> None:
     if dest_app.exists():
         shutil.rmtree(dest_app)
     run(["ditto", str(source_app), str(dest_app)])
 
     resources_dir = dest_app / "Contents" / "Resources"
-    shutil.copy2(icns_path, resources_dir / f"{APP_NAME}.icns")
+    shutil.copy2(stamp.icns_path, resources_dir / f"{APP_NAME}.icns")
     ghostty_icns = resources_dir / "Ghostty.icns"
     if ghostty_icns.exists():
         ghostty_icns.unlink()
 
-    if themes_source_dir is not None:
-        install_bundled_themes(themes_source_dir, resources_dir)
+    if stamp.themes_source_dir is not None:
+        install_bundled_themes(stamp.themes_source_dir, resources_dir)
 
     dock_plugin = dest_app / "Contents" / "PlugIns" / "DockTilePlugin.plugin"
     if dock_plugin.exists():
         shutil.rmtree(dock_plugin)
 
-    stamp_info_plist(dest_app / "Contents" / "Info.plist", commit_sha)
+    stamp_info_plist(dest_app / "Contents" / "Info.plist", stamp.commit_sha)
     unregister_from_launch_services(source_app)
+    # Remove the unstamped Xcode output bundle so its embedded DockTilePlugin.plugin
+    # cannot linger on disk and trigger macOS Background/Login Item notifications.
+    if source_app != dest_app and source_app.exists():
+        shutil.rmtree(source_app)
 
 
 def verify_codesign_identity(app_path: Path, spec: SigningSpec) -> None:
@@ -402,7 +411,7 @@ def ensure_not_running_inside_casper() -> None:
     if os.environ.get("__CFBundleIdentifier") == BUNDLE_ID:
         raise RuntimeError(
             "Refusing to install from inside a running Casper window (quitting Casper would "
-            "terminate this installer). Run scripts/install-casper.sh from stock Ghostty or another terminal."
+            "terminate this installer). Run scripts/install-casper.sh from Terminal.app or another terminal."
         )
 
 
@@ -543,9 +552,11 @@ def main(argv: list[str]) -> int:
         stamp_casper_bundle(
             built_ghostty,
             out_casper,
-            icns_path,
-            git_commit_sha(repo_root),
-            themes_source_dir=themes_dir,
+            BundleStampSpec(
+                icns_path=icns_path,
+                commit_sha=git_commit_sha(repo_root),
+                themes_source_dir=themes_dir,
+            ),
         )
 
     sign_and_verify_bundle(out_casper, spec)
