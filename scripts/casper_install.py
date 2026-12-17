@@ -203,6 +203,12 @@ def rewrite_service_titles(info: dict[str, object]) -> None:
             menu_item["default"] = menu_item["default"].replace("Ghostty", APP_NAME)
 
 
+def rewrite_usage_descriptions(info: dict[str, object]) -> None:
+    for key, value in list(info.items()):
+        if key.endswith("UsageDescription") and isinstance(value, str):
+            info[key] = value.replace("Ghostty", APP_NAME)
+
+
 def stamp_info_plist(plist_path: Path, commit_sha: str) -> None:
     with plist_path.open("rb") as fh:
         info = plistlib.load(fh)
@@ -217,6 +223,7 @@ def stamp_info_plist(plist_path: Path, commit_sha: str) -> None:
     info.pop("NSDockTilePlugIn", None)
     info.pop("SUPublicEDKey", None)
     rewrite_service_titles(info)
+    rewrite_usage_descriptions(info)
 
     with plist_path.open("wb") as fh:
         plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
@@ -416,7 +423,8 @@ def atomic_install_app(built_casper: Path, dest_app: Path, *, relaunch: bool) ->
 
     register_with_launch_services(dest_app)
     if relaunch or was_running:
-        run(["open", "-a", str(dest_app)])
+        launch_env = {k: v for k, v in os.environ.items() if k != "GHOSTTY_RESOURCES_DIR"}
+        run(["open", "-a", str(dest_app)], env=launch_env)
 
 
 def git_commit_sha(repo_root: Path) -> str:

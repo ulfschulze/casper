@@ -2,6 +2,14 @@ import AppKit
 import Cocoa
 import GhosttyKit
 
+// Pin Casper's own bundled resources before libghostty initializes so a stale
+// inherited GHOSTTY_RESOURCES_DIR from another terminal never breaks shell
+// integration or bundled themes.
+if let bundledResources = Bundle.main.resourceURL?.appendingPathComponent("ghostty").path,
+   FileManager.default.fileExists(atPath: bundledResources) {
+    setenv("GHOSTTY_RESOURCES_DIR", bundledResources, 1)
+}
+
 // Initialize Ghostty global state. We do this once right away because the
 // CLI APIs require it and it lets us ensure it is done immediately for the
 // rest of the app.
@@ -13,7 +21,7 @@ if ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv) != GHOSTTY_SUCCE
     case .cli, .zig_run:
         let stderrHandle = FileHandle.standardError
         stderrHandle.write(
-            "Ghostty failed to initialize! If you're executing Ghostty from the command line\n" +
+            "Casper failed to initialize! If you're executing Casper from the command line\n" +
             "then this is usually because an invalid action or multiple actions were specified.\n" +
             "Actions start with the `+` character.\n\n" +
             "View all available actions by running `ghostty +help`.\n")

@@ -185,6 +185,42 @@ class CasperInstallTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(events, ["stamp", "sign"])
 
+    def test_stamp_info_plist_rebrands_services_and_usage_descriptions(self) -> None:
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            plist_path = Path(tmp) / "Info.plist"
+            raw = {
+                "CFBundleIdentifier": "com.mitchellh.ghostty",
+                "NSAppleEventsUsageDescription": "A program running within Ghostty would like to use AppleScript.",
+                "NSMicrophoneUsageDescription": "A program running within Ghostty would like to use your microphone.",
+                "NSServices": [{"NSMenuItem": {"default": "New Ghostty Window Here"}}],
+                "SUPublicEDKey": "stale-key",
+            }
+            with plist_path.open("wb") as fh:
+                plistlib.dump(raw, fh, fmt=plistlib.FMT_XML)
+
+            casper_install.stamp_info_plist(plist_path, "deadbeef1")
+
+            with plist_path.open("rb") as fh:
+                stamped = plistlib.load(fh)
+            self.assertEqual(stamped["CFBundleIdentifier"], casper_install.BUNDLE_ID)
+            self.assertEqual(stamped["CFBundleDisplayName"], "Casper")
+            self.assertFalse(stamped["SUEnableAutomaticChecks"])
+            self.assertNotIn("SUPublicEDKey", stamped)
+            self.assertEqual(
+                stamped["NSAppleEventsUsageDescription"],
+                "A program running within Casper would like to use AppleScript.",
+            )
+            self.assertEqual(
+                stamped["NSMicrophoneUsageDescription"],
+                "A program running within Casper would like to use your microphone.",
+            )
+            self.assertEqual(
+                stamped["NSServices"][0]["NSMenuItem"]["default"],
+                "New Casper Window Here",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
