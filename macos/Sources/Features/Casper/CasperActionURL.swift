@@ -87,15 +87,18 @@ enum CasperActionURL: Equatable, Sendable {
             return .failure(.unsafeCharacters)
         }
         guard
-            let components = URLComponents(string: input.value),
+            let components = Self.strictURLComponents(from: input.value),
             let scheme = components.scheme?.lowercased(),
             input.hasDoubleSlashAfterScheme,
-            (components.host ?? "").isEmpty,
-            components.path.isEmpty
+            (components.percentEncodedHost ?? "").isEmpty,
+            components.percentEncodedPath.isEmpty,
+            components.user == nil,
+            components.password == nil,
+            components.port == nil
         else {
             return .failure(.invalidURL)
         }
-        guard components.fragment == nil else {
+        guard components.percentEncodedFragment == nil else {
             return .failure(.unexpectedParameters)
         }
 
@@ -179,15 +182,17 @@ enum CasperActionURL: Equatable, Sendable {
     private static func decodeWorkingDirectory(from items: [URLQueryItem]) -> Result<String, ParseError> {
         switch decodeField(.workingDirectory, from: items) {
         case .success(let value):
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return .failure(.invalidWorkingDirectory) }
-            guard !UntrustedURL.containsUnsafeCharacters(trimmed) else {
+            guard !UntrustedURL.containsUnsafeCharacters(value) else {
                 return .failure(.unsafeCharacters)
             }
-            guard trimmed.hasPrefix("/") || trimmed.hasPrefix("~/") else {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed == value else {
                 return .failure(.invalidWorkingDirectory)
             }
-            return .success(trimmed)
+            guard value.hasPrefix("/") || value.hasPrefix("~/") else {
+                return .failure(.invalidWorkingDirectory)
+            }
+            return .success(value)
         case .failure(let error):
             return .failure(error)
         }
@@ -221,19 +226,28 @@ enum CasperActionURL: Equatable, Sendable {
         items.contains { $0.name == field.plainKey || $0.name == field.base64Key }
     }
 
+    private static func strictURLComponents(from raw: String) -> URLComponents? {
+        if #available(macOS 14.0, *) {
+            return URLComponents(string: raw, encodingInvalidCharacters: false)
+        }
+        return URLComponents(string: raw)
+    }
+
     private static func decodeField(
         _ field: PayloadField,
         from items: [URLQueryItem]
     ) -> Result<String, ParseError> {
-        if let encoded = items.first(where: { $0.name == field.base64Key })?.value {
-            guard !encoded.isEmpty else { return .failure(.emptyPayload) }
-            return encoded.decodedBase64UTF8()
+        let matches = items.filter { $0.name == field.plainKey || $0.name == field.base64Key }
+        guard let item = matches.first else {
+            return .failure(.missingPayload)
         }
-        if let plain = items.first(where: { $0.name == field.plainKey })?.value {
-            guard !plain.isEmpty else { return .failure(.emptyPayload) }
-            return .success(plain)
+        guard matches.count == 1 else {
+            return .failure(.unexpectedParameters)
         }
-        return .failure(.missingPayload)
+        guard let value = item.value, !value.isEmpty else {
+            return .failure(.emptyPayload)
+        }
+        return item.name == field.base64Key ? value.decodedBase64UTF8() : .success(value)
     }
 }
 

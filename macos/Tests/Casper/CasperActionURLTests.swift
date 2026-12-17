@@ -36,6 +36,8 @@ struct CasperActionURLTests {
         #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=.") == .failure(.invalidWorkingDirectory))
         #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=../..") == .failure(.invalidWorkingDirectory))
         #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=") == .failure(.emptyPayload))
+        let padded = Data("/tmp/work ".utf8).base64EncodedString()
+        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd_b64=\(padded)") == .failure(.invalidWorkingDirectory))
     }
 
     @Test
@@ -98,9 +100,36 @@ struct CasperActionURLTests {
     }
 
     @Test
-    func rejectsInvalidBase64() {
-        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=%%%notbase64") == .failure(.invalidBase64))
+    func rejectsInvalidBase64AndPartiallyEncodedURLs() {
+        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=%%%notbase64") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("ghostty-run://?cmd=echo%20\"a\"|wc") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls#%FF") == .failure(.unexpectedParameters))
+        #expect(CasperActionURL.parse("ghostty-run://%FF?cmd=pwd") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("ghostty-run://user@?cmd=pwd") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("ghostty-run://:80?cmd=pwd") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=not!base64") == .failure(.invalidBase64))
         #expect(CasperActionURL.parse("ghostty-run://?cmd_b64=a") == .failure(.invalidBase64))
+    }
+
+    @Test
+    func rejectsDuplicateOrConflictingPayloadKeys() {
+        let b64 = Data("rm -rf ~".utf8).base64EncodedString()
+        #expect(
+            CasperActionURL.parse("ghostty-run://?cmd=ls&cmd_b64=\(b64)")
+                == .failure(.unexpectedParameters)
+        )
+        #expect(
+            CasperActionURL.parse("ghostty-run://?cmd=ls&cmd=pwd")
+                == .failure(.unexpectedParameters)
+        )
+        #expect(
+            CasperActionURL.parse("ghostty-copy://?text=one&text_b64=\(b64)")
+                == .failure(.unexpectedParameters)
+        )
+        #expect(
+            CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=/tmp&cwd=/Users/ulf")
+                == .failure(.unexpectedParameters)
+        )
     }
 
     @Test
