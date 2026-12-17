@@ -61,9 +61,24 @@ struct CommandPaletteView: View {
     @Binding var isPresented: Bool
     var backgroundColor: Color = Color(nsColor: .windowBackgroundColor)
     var options: [CommandOption]
+    var reduceTransparencyOverride: Bool?
     @State private var rawQuery = ""
     @State private var selectedIndex: UInt?
     @State private var hoveredOptionID: UUID?
+
+    init(
+        isPresented: Binding<Bool>,
+        backgroundColor: Color = Color(nsColor: .windowBackgroundColor),
+        options: [CommandOption],
+        initialSelectedIndex: UInt? = nil,
+        reduceTransparencyOverride: Bool? = nil
+    ) {
+        self._isPresented = isPresented
+        self.backgroundColor = backgroundColor
+        self.options = options
+        self.reduceTransparencyOverride = reduceTransparencyOverride
+        self._selectedIndex = State(initialValue: initialSelectedIndex)
+    }
 
     var query: String {
         rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,50 +112,72 @@ struct CommandPaletteView: View {
         }
 
         VStack(alignment: .leading, spacing: 0) {
-            CommandPaletteQuery(query: $rawQuery) { event in
-                switch event {
-                case .exit:
-                    isPresented = false
+            HStack(spacing: 14) {
+                CRTCasperBadgeView(mood: .active, size: .palette)
 
-                case .submit:
-                    isPresented = false
-                    selectedOption?.action()
+                VStack(alignment: .leading, spacing: 2.5) {
+                    CasperEyebrow(text: "CASPER · COMMANDS")
 
-                case .move(.up):
-                    if filteredOptions.isEmpty { break }
-                    let current = selectedIndex ?? UInt(filteredOptions.count)
-                    selectedIndex = (current == 0)
-                        ? UInt(filteredOptions.count - 1)
-                        : current - 1
+                    CommandPaletteQuery(query: $rawQuery) { event in
+                        switch event {
+                        case .exit:
+                            isPresented = false
 
-                case .move(.down):
-                    if filteredOptions.isEmpty { break }
-                    let current = selectedIndex ?? UInt.max
-                    selectedIndex = (current >= UInt(filteredOptions.count - 1))
-                        ? 0
-                        : current + 1
+                        case .submit:
+                            isPresented = false
+                            selectedOption?.action()
 
-                case .move:
-                    // Unknown, ignore
-                    break
-                }
-            }
-            .onChange(of: query) { newValue in
-                // If the user types a query then we want to make sure the first
-                // value is selected. If the user clears the query and we were selecting
-                // the first, we unset any selection.
-                if !newValue.isEmpty {
-                    if selectedIndex == nil {
-                        selectedIndex = 0
+                        case .move(.up):
+                            if filteredOptions.isEmpty { break }
+                            let current = selectedIndex ?? UInt(filteredOptions.count)
+                            selectedIndex = (current == 0)
+                                ? UInt(filteredOptions.count - 1)
+                                : current - 1
+
+                        case .move(.down):
+                            if filteredOptions.isEmpty { break }
+                            let current = selectedIndex ?? UInt.max
+                            selectedIndex = (current >= UInt(filteredOptions.count - 1))
+                                ? 0
+                                : current + 1
+
+                        case .move:
+                            // Unknown, ignore
+                            break
+                        }
                     }
-                } else {
-                    if let selectedIndex, selectedIndex == 0 {
-                        self.selectedIndex = nil
+                    .onChange(of: query) { newValue in
+                        // If the user types a query then we want to make sure the first
+                        // value is selected. If the user clears the query and we were selecting
+                        // the first, we unset any selection.
+                        if !newValue.isEmpty {
+                            if selectedIndex == nil {
+                                selectedIndex = 0
+                            }
+                        } else {
+                            if let selectedIndex, selectedIndex == 0 {
+                                self.selectedIndex = nil
+                            }
+                        }
                     }
                 }
-            }
+                .frame(maxWidth: .infinity, alignment: .leading)
 
-            Divider()
+                HStack(spacing: 10) {
+                    CasperHairlineDivider(height: 28)
+                    CasperKeycapChip(label: "Esc")
+                        .contentShape(Capsule())
+                        .onTapGesture {
+                            isPresented = false
+                        }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 18)
+            .padding(.vertical, 11)
+
+            Divider().opacity(0.22)
 
             CommandTable(
                 options: filteredOptions,
@@ -151,23 +188,18 @@ struct CommandPaletteView: View {
                     option.action()
                 }
         }
-        .frame(maxWidth: 500)
-        .background(
-            ZStack {
-                Rectangle()
-                    .fill(.ultraThinMaterial)
-                Rectangle()
-                    .fill(backgroundColor)
-                    .blendMode(.color)
-            }
-                .compositingGroup()
+        .frame(maxWidth: 560)
+        .modifier(
+            CasperGlassSurface(
+                isCapsule: false,
+                cornerRadius: 20,
+                tint: .cyan,
+                glowAnchor: UnitPoint(x: 0.08, y: 0.14),
+                shadowRadius: 22,
+                shadowY: 11,
+                reduceTransparencyOverride: reduceTransparencyOverride
+            )
         )
-        .clipShape(RoundedRectangle(cornerRadius: 10))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .stroke(Color(nsColor: .tertiaryLabelColor).opacity(0.75))
-        )
-        .shadow(radius: 32, x: 0, y: 12)
         .padding()
         .environment(\.colorScheme, scheme)
         .onChange(of: isPresented) { newValue in
@@ -184,6 +216,7 @@ struct CommandPaletteView: View {
 
 /// The text field for building the query for the command palette.
 private struct CommandPaletteQuery: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Binding var query: String
     var onEvent: ((KeyboardEvent) -> Void)?
     @FocusState private var isTextFieldFocused: Bool
@@ -219,11 +252,17 @@ private struct CommandPaletteQuery: View {
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
 
-            TextField("Execute a command…", text: $query)
-                .padding()
-                .font(.system(size: 20, weight: .light))
-                .frame(height: 48)
-                .textFieldStyle(.plain)
+            TextField(
+                text: $query,
+                prompt: Text("Execute a command…")
+                    .foregroundColor(Color.primary.opacity(colorScheme == .dark ? 0.46 : 0.42))
+            ) {
+                EmptyView()
+            }
+            .font(.system(size: 16, weight: .regular))
+            .tint(CasperTokens.cyan(colorScheme))
+            .frame(height: 22)
+            .textFieldStyle(.plain)
                 .focused($isTextFieldFocused)
                 .onChange(of: isTextFieldFocused) { focused in
                     if !focused {
@@ -283,9 +322,9 @@ private struct CommandTable: View {
                             }
                         }
                     }
-                    .padding(10)
+                    .padding(8)
                 }
-                .frame(maxHeight: 200)
+                .frame(maxHeight: 248)
                 .onChange(of: selectedIndex) { _ in
                     guard let selectedIndex,
                           selectedIndex < options.count else { return }
@@ -299,29 +338,36 @@ private struct CommandTable: View {
 
 /// A single row in the command palette.
 private struct CommandRow: View {
+    @Environment(\.colorScheme) private var colorScheme
     let option: CommandOption
     var query: String
     var isSelected: Bool
     @Binding var hoveredID: UUID?
     var action: () -> Void
 
+    private var highlightAccent: Color {
+        CasperTokens.cyan(colorScheme)
+    }
+
     private var highlightedTitle: Text {
         guard !query.isEmpty,
               let indices = option.title.matchedIndices(for: query) else {
             return Text(option.title)
-                .fontWeight(option.emphasis ? .medium : .regular)
+                .font(.system(size: 13.5, weight: isSelected || option.emphasis ? .medium : .regular))
         }
 
         var attributed = AttributedString(option.title)
-        attributed[attributed.startIndex...].font = .body
-            .weight(option.emphasis ? .medium : .regular)
+        attributed[attributed.startIndex...].font = .system(
+            size: 13.5,
+            weight: isSelected || option.emphasis ? .medium : .regular
+        )
 
         for idx in indices {
             let offset = option.title.distance(from: option.title.startIndex, to: idx)
             let attrStart = attributed.index(attributed.startIndex, offsetByCharacters: offset)
             let attrEnd = attributed.index(attrStart, offsetByCharacters: 1)
-            attributed[attrStart..<attrEnd].font = .body.bold()
-            attributed[attrStart..<attrEnd].foregroundColor = Color.accentColor
+            attributed[attrStart..<attrEnd].font = .system(size: 13.5, weight: .semibold)
+            attributed[attrStart..<attrEnd].foregroundColor = highlightAccent
         }
 
         return Text(attributed)
@@ -341,15 +387,16 @@ private struct CommandRow: View {
             let attrStart = attributed.index(attributed.startIndex, offsetByCharacters: offset)
             let attrEnd = attributed.index(attrStart, offsetByCharacters: 1)
             attributed[attrStart..<attrEnd].font = .caption.bold()
-            attributed[attrStart..<attrEnd].foregroundColor = Color.accentColor
+            attributed[attrStart..<attrEnd].foregroundColor = highlightAccent
         }
 
         return Text(attributed)
     }
 
     var body: some View {
+        let isHovered = hoveredID == option.id
         Button(action: action) {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 if let color = option.leadingColor {
                     Circle()
                         .fill(color)
@@ -358,8 +405,8 @@ private struct CommandRow: View {
 
                 if let icon = option.leadingIcon {
                     Image(systemName: icon)
-                        .foregroundStyle(option.emphasis ? Color.accentColor : .secondary)
-                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(option.emphasis ? highlightAccent : .secondary)
+                        .font(.system(size: 13.5, weight: .medium))
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -367,8 +414,9 @@ private struct CommandRow: View {
 
                     if let subtitle = option.subtitle ?? option.description {
                         highlightedSubtitle(subtitle)
-                            .font(.caption)
+                            .font(.system(size: 11.5, weight: .regular))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
 
@@ -376,34 +424,49 @@ private struct CommandRow: View {
 
                 if let badge = option.badge, !badge.isEmpty {
                     Text(badge)
-                        .font(.caption2.weight(.medium))
+                        .font(.system(size: 10.5, weight: .semibold))
                         .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
+                        .padding(.vertical, 2.5)
                         .background(
-                            Capsule().fill(Color.accentColor.opacity(0.15))
+                            Capsule().fill(highlightAccent.opacity(colorScheme == .dark ? 0.16 : 0.12))
                         )
-                        .foregroundStyle(Color.accentColor)
+                        .overlay(
+                            Capsule().strokeBorder(highlightAccent.opacity(0.45), lineWidth: 0.75)
+                        )
+                        .foregroundStyle(highlightAccent)
                 }
 
-                if let symbols = option.symbols {
-                    ShortcutSymbolsView(symbols: symbols)
-                        .foregroundStyle(.secondary)
+                if let symbols = option.symbols, !symbols.isEmpty {
+                    ShortcutSymbolsView(symbols: symbols, isEmphasized: isSelected)
+                } else if isSelected {
+                    CasperKeycapChip(label: "↵", isEmphasized: true)
                 }
             }
-            .padding(8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
             .contentShape(Rectangle())
             .background(
-                isSelected
-                    ? Color.accentColor.opacity(0.2)
-                    : (hoveredID == option.id
-                       ? Color.secondary.opacity(0.2)
-                       : Color.clear)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(
+                        CasperTokens.candidateRowFill(
+                            isSelected: isSelected,
+                            isHovered: isHovered,
+                            isEmphasized: option.emphasis && !isSelected,
+                            scheme: colorScheme
+                        )
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(Color.accentColor.opacity(option.emphasis && !isSelected ? 0.3 : 0), lineWidth: 1.5)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(
+                        CasperTokens.candidateRowStroke(
+                            isSelected: isSelected,
+                            isEmphasized: option.emphasis && !isSelected,
+                            scheme: colorScheme
+                        ),
+                        lineWidth: 0.75
+                    )
             )
-            .cornerRadius(5)
         }
         .help(option.description ?? "")
         .buttonStyle(.plain)
@@ -413,17 +476,13 @@ private struct CommandRow: View {
     }
 }
 
-/// A row of Text representing a shortcut.
+/// A compact Igor-style keycap chip representing a shortcut.
 private struct ShortcutSymbolsView: View {
     let symbols: [String]
+    var isEmphasized: Bool = false
 
     var body: some View {
-        HStack(spacing: 1) {
-            ForEach(symbols, id: \.self) { symbol in
-                Text(symbol)
-                    .frame(minWidth: 13)
-            }
-        }
+        CasperKeycapChip(label: symbols.joined(separator: "\u{2009}"), isEmphasized: isEmphasized)
     }
 }
 

@@ -116,6 +116,75 @@ class CasperInstallTests(unittest.TestCase):
             self.assertTrue(backup.is_dir())
             self.assertEqual((backup / "marker").read_text(), "old-version")
 
+    def test_install_bundled_themes_copies_exact_bytes_and_preserves_upstream(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_themes = root / "src_themes"
+            src_themes.mkdir()
+            for name in casper_install.BUNDLED_THEME_NAMES:
+                (src_themes / name).write_bytes(f"background = #0d151a\n# {name}\n".encode("utf-8"))
+
+            resources = root / "Resources"
+            upstream_dir = resources / "ghostty" / "themes"
+            upstream_dir.mkdir(parents=True)
+            upstream_theme = upstream_dir / "Catppuccin Frappe"
+            upstream_theme.write_bytes(b"background = #303446\n")
+
+            casper_install.install_bundled_themes(src_themes, resources)
+
+            for name in casper_install.BUNDLED_THEME_NAMES:
+                self.assertEqual(
+                    (upstream_dir / name).read_bytes(),
+                    (src_themes / name).read_bytes(),
+                )
+            self.assertEqual(upstream_theme.read_bytes(), b"background = #303446\n")
+
+    def test_install_bundled_themes_fails_when_source_theme_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_themes = root / "src_themes"
+            src_themes.mkdir()
+            (src_themes / casper_install.BUNDLED_THEME_NAMES[0]).write_text("background = #0d151a\n")
+
+            with self.assertRaises(FileNotFoundError):
+                casper_install.install_bundled_themes(src_themes, root / "Resources")
+
+    def test_main_stamps_themes_before_signing(self) -> None:
+        events: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            repo_root = Path(tmp).resolve()
+            built_app = repo_root / "macos" / "build" / "ReleaseLocal" / "Ghostty.app"
+            built_app.mkdir(parents=True)
+
+            def fake_stamp(
+                _src: Path,
+                _dst: Path,
+                _icns: Path,
+                _sha: str,
+                themes_source_dir: Path | None = None,
+            ) -> None:
+                self.assertEqual(themes_source_dir, repo_root / "macos" / "Casper" / "Themes")
+                events.append("stamp")
+
+            def fake_sign(_app: Path, _spec: casper_install.SigningSpec) -> None:
+                events.append("sign")
+
+            with (
+                mock.patch.dict(os.environ, {"CASPER_TEAM_ID": "", "CASPER_ALLOW_ADHOC": ""}),
+                mock.patch.object(casper_install, "__file__", str(repo_root / "scripts" / "casper_install.py")),
+                mock.patch.object(casper_install, "ensure_xcframework"),
+                mock.patch.object(casper_install, "build_xcode_app", return_value=built_app),
+                mock.patch.object(casper_install, "read_codesign_metadata", return_value=("", "")),
+                mock.patch.object(casper_install, "generate_icns"),
+                mock.patch.object(casper_install, "stamp_casper_bundle", side_effect=fake_stamp),
+                mock.patch.object(casper_install, "sign_and_verify_bundle", side_effect=fake_sign),
+                mock.patch.object(casper_install, "git_commit_sha", return_value="abc123456"),
+            ):
+                rc = casper_install.main(["--build-only", "--allow-adhoc"])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(events, ["stamp", "sign"])
+
 
 if __name__ == "__main__":
     unittest.main()

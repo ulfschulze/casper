@@ -31,8 +31,8 @@ struct CasperHoverPresentation: Equatable, Sendable {
         case .deny(let reason):
             return CasperHoverPresentation(
                 kind: .blocked,
-                eyebrow: "BLOCKED",
-                detail: "\(reason.message) \(target.displayString)",
+                eyebrow: blockedEyebrow(for: reason),
+                detail: target.displayString,
                 shortcut: nil
             )
 
@@ -41,7 +41,7 @@ struct CasperHoverPresentation: Equatable, Sendable {
                 kind: .confirm,
                 eyebrow: "CONFIRM LINK",
                 detail: target.displayString,
-                shortcut: mouseCaptured ? "⇧⌘Click" : "⌘Click"
+                shortcut: mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
             )
 
         case .allow(let resolved):
@@ -50,15 +50,25 @@ struct CasperHoverPresentation: Equatable, Sendable {
                     kind: .quickLook,
                     eyebrow: "QUICKLOOK",
                     detail: target.displayString,
-                    shortcut: mouseCaptured ? "⇧⌥⌘Click" : "⌥⌘Click"
+                    shortcut: mouseCaptured ? "⇧\u{2009}⌥\u{2009}⌘ Click" : "⌥\u{2009}⌘ Click"
                 )
             }
             return CasperHoverPresentation(
                 kind: .open,
                 eyebrow: "OPEN",
                 detail: target.displayString,
-                shortcut: mouseCaptured ? "⇧⌘Click" : "⌘Click"
+                shortcut: mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
             )
+        }
+    }
+
+    private static func blockedEyebrow(for reason: UntrustedURL.DenialReason) -> String {
+        switch reason {
+        case .inaccessibleFile: "BLOCKED · NOT FOUND"
+        case .unsafeCharacters: "BLOCKED · UNSAFE LINK"
+        case .invalidWebURL: "BLOCKED · INVALID HOST"
+        case .malformedURL: "BLOCKED · INVALID URL"
+        case .unsafeFile: "BLOCKED · UNSAFE FILE"
         }
     }
 
@@ -66,7 +76,7 @@ struct CasperHoverPresentation: Equatable, Sendable {
         _ result: Result<CasperActionURL, CasperActionURL.ParseError>,
         mouseCaptured: Bool
     ) -> CasperHoverPresentation {
-        let clickShortcut = mouseCaptured ? "⇧⌘Click" : "⌘Click"
+        let clickShortcut = mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
         switch result {
         case .success(let action):
             switch action {

@@ -17,6 +17,7 @@ from pathlib import Path
 
 BUNDLE_ID = "com.ulfschulze.casper"
 APP_NAME = "Casper"
+BUNDLED_THEME_NAMES = ("Casper Dark", "Casper Light")
 LOCKED_INSTALL_TEAM_ID = "D3WB9BJRRB"
 DEST_APP = Path("/Applications/Casper.app")
 LSREGISTER_PATH = Path(
@@ -221,11 +222,22 @@ def stamp_info_plist(plist_path: Path, commit_sha: str) -> None:
         plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
 
 
+def install_bundled_themes(themes_source_dir: Path, resources_dir: Path) -> None:
+    target_themes_dir = resources_dir / "ghostty" / "themes"
+    target_themes_dir.mkdir(parents=True, exist_ok=True)
+    for name in BUNDLED_THEME_NAMES:
+        source_file = themes_source_dir / name
+        if not source_file.is_file():
+            raise FileNotFoundError(f"Missing Casper theme file: {source_file}")
+        shutil.copy2(source_file, target_themes_dir / name)
+
+
 def stamp_casper_bundle(
     source_app: Path,
     dest_app: Path,
     icns_path: Path,
     commit_sha: str,
+    themes_source_dir: Path | None = None,
 ) -> None:
     if dest_app.exists():
         shutil.rmtree(dest_app)
@@ -236,6 +248,9 @@ def stamp_casper_bundle(
     ghostty_icns = resources_dir / "Ghostty.icns"
     if ghostty_icns.exists():
         ghostty_icns.unlink()
+
+    if themes_source_dir is not None:
+        install_bundled_themes(themes_source_dir, resources_dir)
 
     dock_plugin = dest_app / "Contents" / "PlugIns" / "DockTilePlugin.plugin"
     if dock_plugin.exists():
@@ -512,11 +527,18 @@ def main(argv: list[str]) -> int:
         allow_adhoc=args.allow_adhoc,
     )
     icon_png = repo_root / "macos" / "Casper" / "CasperIcon.png"
+    themes_dir = repo_root / "macos" / "Casper" / "Themes"
 
     with tempfile.TemporaryDirectory(prefix="casper-icns-") as tmpdir:
         icns_path = Path(tmpdir) / f"{APP_NAME}.icns"
         generate_icns(icon_png, icns_path)
-        stamp_casper_bundle(built_ghostty, out_casper, icns_path, git_commit_sha(repo_root))
+        stamp_casper_bundle(
+            built_ghostty,
+            out_casper,
+            icns_path,
+            git_commit_sha(repo_root),
+            themes_source_dir=themes_dir,
+        )
 
     sign_and_verify_bundle(out_casper, spec)
     print(f"==> Verified signed bundle: {out_casper} (TeamIdentifier={resolved_team or 'adhoc'})")

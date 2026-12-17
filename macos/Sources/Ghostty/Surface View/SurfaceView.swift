@@ -138,7 +138,8 @@ extension Ghostty {
                     if let url = surfaceView.hoverUrl {
                         URLHoverBanner(
                             url: url,
-                            isQuickLookActive: surfaceView.casperQuickLookModifierActive
+                            isQuickLookActive: surfaceView.casperQuickLookModifierActive,
+                            mouseCaptured: surfaceView.surfaceModel?.mouseCaptured ?? false
                         )
                     }
 
@@ -281,9 +282,6 @@ extension Ghostty {
         // challenges of initial view sizing from SwiftUI.
         @State var ready: Bool = false
 
-        // Fixed value set based on personal taste.
-        private let padding: CGFloat = 5
-
         // This computed boolean is set to true when the overlay should be hidden.
         private var hidden: Bool {
             // If we aren't ready yet then we wait...
@@ -327,11 +325,17 @@ extension Ghostty {
                     }
 
                     Text(verbatim: "\(size.columns) ⨯ \(size.rows)")
-                        .padding(.init(top: padding, leading: padding, bottom: padding, trailing: padding))
-                        .background(
-                            RoundedRectangle(cornerRadius: 4)
-                                .fill(.background)
-                                .shadow(radius: 3)
+                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.primary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .modifier(
+                            CasperGlassSurface(
+                                isCapsule: true,
+                                tint: .cyan,
+                                shadowRadius: 10,
+                                shadowY: 4
+                            )
                         )
                         .lineLimit(1)
                         .truncationMode(.tail)
@@ -384,35 +388,21 @@ extension Ghostty {
 
         var body: some View {
             GeometryReader { geo in
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color.primary.opacity(0.55))
+
                     BackportSelectionTextField(
                         "Search",
                         text: $searchState.needle.text,
                         selection: $searchState.needle.selection
                     )
                     .textFieldStyle(.plain)
-                    .frame(width: 180)
-                    .padding(.leading, 8)
-                    .padding(.trailing, 50)
-                    .padding(.vertical, 6)
-                    .background(Color.primary.opacity(0.1))
-                    .cornerRadius(6)
+                    .font(.system(size: 13, weight: .regular))
+                    .frame(minWidth: 72, idealWidth: 156, maxWidth: 176)
+                    .padding(.vertical, 4)
                     .focused($isSearchFieldFocused)
-                    .overlay(alignment: .trailing) {
-                        if let selected = searchState.selected {
-                            Text("\(selected + 1)/\(searchState.total, default: "?")")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                                .padding(.trailing, 8)
-                        } else if let total = searchState.total {
-                            Text("-/\(total)")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .monospacedDigit()
-                                .padding(.trailing, 8)
-                        }
-                    }
                     .onChange(of: searchState.needle.text) { _ in
                         searchState.writePasteboardNeedle()
                     }
@@ -443,10 +433,27 @@ extension Ghostty {
                         return .ignored
                     }
 
+                    if let selected = searchState.selected {
+                        Text("\(selected + 1)/\(searchState.total, default: "?")")
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .fixedSize()
+                    } else if let total = searchState.total {
+                        Text("-/\(total)")
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+
+                    CasperHairlineDivider(height: 16)
+
                     Button(action: {
                         _ = surfaceView.navigateSearchToNext()
                     }, label: {
                         Image(systemName: "chevron.up")
+                            .font(.system(size: 11, weight: .semibold))
                     })
                     .buttonStyle(SearchButtonStyle())
 
@@ -456,18 +463,27 @@ extension Ghostty {
                         ghostty_surface_binding_action(surface, action, UInt(action.lengthOfBytes(using: .utf8)))
                     }, label: {
                         Image(systemName: "chevron.down")
+                            .font(.system(size: 11, weight: .semibold))
                     })
                     .buttonStyle(SearchButtonStyle())
 
                     Button(action: onClose) {
                         Image(systemName: "xmark")
+                            .font(.system(size: 10.5, weight: .semibold))
                     }
                     .buttonStyle(SearchButtonStyle())
                 }
-                .padding(8)
-                .background(.background)
-                .clipShape(clipShape)
-                .shadow(radius: 4)
+                .padding(.leading, 11)
+                .padding(.trailing, 8)
+                .padding(.vertical, 5)
+                .modifier(
+                    CasperGlassSurface(
+                        isCapsule: true,
+                        tint: .cyan,
+                        shadowRadius: 14,
+                        shadowY: 6
+                    )
+                )
                 .onAppear {
                     isSearchFieldFocused = true
                 }
@@ -509,14 +525,6 @@ extension Ghostty {
                             }
                         }
                 )
-            }
-        }
-
-        private var clipShape: some Shape {
-            if #available(macOS 26.0, *) {
-                return ConcentricRectangle(corners: .concentric(minimum: 8), isUniform: true)
-            } else {
-                return RoundedRectangle(cornerRadius: 8)
             }
         }
 
@@ -566,10 +574,9 @@ extension Ghostty {
             func makeBody(configuration: Configuration) -> some View {
                 configuration.label
                     .foregroundStyle(isHovered || configuration.isPressed ? .primary : .secondary)
-                    .padding(.horizontal, 2)
-                    .frame(height: 26)
+                    .frame(width: 22, height: 22)
                     .background(
-                        RoundedRectangle(cornerRadius: 6)
+                        Circle()
                             .fill(backgroundColor(isPressed: configuration.isPressed))
                     )
                     .onHover { hovering in
@@ -1030,11 +1037,11 @@ extension Ghostty {
     /// A badge overlay that indicates a surface is in readonly mode.
     /// Positioned in the top-right corner and styled to be noticeable but unobtrusive.
     struct ReadonlyBadge: View {
+        @Environment(\.colorScheme) private var colorScheme
         let onDisable: () -> Void
+        var reduceTransparencyOverride: Bool?
 
         @State private var showingPopover = false
-
-        private let badgeColor = Color(hue: 0.08, saturation: 0.5, brightness: 0.8)
 
         var body: some View {
             VStack {
@@ -1043,14 +1050,22 @@ extension Ghostty {
 
                     HStack(spacing: 5) {
                         Image(systemName: "eye.fill")
-                            .font(.system(size: 12))
+                            .font(.system(size: 11, weight: .semibold))
                         Text("Read-only")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11.5, weight: .semibold))
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(badgeBackground)
-                    .foregroundStyle(badgeColor)
+                    .foregroundStyle(CasperTokens.warningText(colorScheme))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .modifier(
+                        CasperGlassSurface(
+                            isCapsule: true,
+                            tint: .amber,
+                            shadowRadius: 10,
+                            shadowY: 4,
+                            reduceTransparencyOverride: reduceTransparencyOverride
+                        )
+                    )
                     .onTapGesture {
                         showingPopover = true
                     }
@@ -1065,15 +1080,6 @@ extension Ghostty {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Read-only terminal")
-        }
-
-        private var badgeBackground: some View {
-            RoundedRectangle(cornerRadius: 6)
-                .fill(.regularMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 6)
-                        .strokeBorder(Color.orange.opacity(0.6), lineWidth: 1.5)
-                )
         }
     }
 

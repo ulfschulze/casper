@@ -225,7 +225,7 @@ private enum CasperToastPresenter {
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.ignoresMouseEvents = true
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .transient]
@@ -234,7 +234,7 @@ private enum CasperToastPresenter {
         let hostFrame = hostWindow.frame
         let origin = NSPoint(
             x: hostFrame.midX - size.width / 2,
-            y: hostFrame.minY + 32
+            y: hostFrame.minY + 32 - CasperTokens.toastBottomBleed
         )
         panel.setFrameOrigin(origin)
         panel.alphaValue = 0
@@ -265,29 +265,35 @@ private enum CasperToastPresenter {
 }
 
 struct CasperToastView: View {
-    @Environment(\.colorScheme) private var colorScheme
     let message: String
-
-    private var accentColor: Color {
-        CasperTokens.cyan(colorScheme)
-    }
+    var reduceTransparencyOverride: Bool?
 
     var body: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(accentColor)
-            Text(message)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.primary)
+        HStack(spacing: 10) {
+            CRTCasperBadgeView(mood: .done, size: .toast)
+
+            VStack(alignment: .leading, spacing: 1.5) {
+                CasperEyebrow(text: "COPIED", tone: .accent(.emerald))
+                Text(verbatim: message)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(
-            Capsule()
-                .strokeBorder(accentColor.opacity(0.45), lineWidth: 1)
+        .padding(.leading, 10)
+        .padding(.trailing, 18)
+        .padding(.vertical, 8)
+        .modifier(
+            CasperGlassSurface(
+                isCapsule: true,
+                tint: .emerald,
+                shadowRadius: 16,
+                shadowY: 8,
+                reduceTransparencyOverride: reduceTransparencyOverride
+            )
         )
-        .padding(4)
+        .padding(.horizontal, CasperTokens.toastHorizontalBleed)
+        .padding(.top, CasperTokens.toastTopBleed)
+        .padding(.bottom, CasperTokens.toastBottomBleed)
     }
 }

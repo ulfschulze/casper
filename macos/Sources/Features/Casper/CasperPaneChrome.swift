@@ -20,41 +20,42 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
         self.dragHandle = dragHandle()
     }
 
-    private let headerHeight: CGFloat = 25
+    private let headerHeight: CGFloat = 26
 
     private var activeAttention: CasperAttentionKind? {
         state.isFocused ? nil : state.attention
     }
 
-    private var headerBackground: Color {
+    private var badgeMood: CRTCasperBadgeView.Mood {
         if let attention = activeAttention {
-            let tintOpacity: Double = colorScheme == .dark ? 0.08 : 0.06
-            return CasperTokens.accent(for: attention, scheme: colorScheme).opacity(tintOpacity)
+            switch attention {
+            case .needsInput: return .needsInput
+            case .done: return .done
+            case .error: return .error
+            }
         }
-        return CasperTokens.headerBaseFill(colorScheme).opacity(0.6)
+        return state.isFocused ? .active : .idle
+    }
+
+    private var activeGlowTint: CasperPhosphorTint? {
+        if let attention = activeAttention {
+            return CasperTokens.tint(for: attention)
+        }
+        return state.isFocused ? .cyan : nil
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 3) {
             if showDragHandle {
                 dragHandle
-                    .frame(width: 22, height: headerHeight)
+                    .frame(width: 14, height: headerHeight)
             }
 
             HStack(spacing: 6) {
-                HStack(spacing: 5) {
-                    if state.isFocused {
-                        Circle()
-                            .fill(CasperTokens.cyan(colorScheme))
-                            .frame(width: 5, height: 5)
-                    }
-                    Text(verbatim: state.title)
-                        .font(.system(size: 11.5, weight: state.isFocused ? .semibold : .medium))
-                        .foregroundStyle(state.isFocused ? Color.primary.opacity(0.92) : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .frame(minWidth: 24, maxWidth: .infinity, alignment: .leading)
+                CRTCasperBadgeView(mood: badgeMood, size: .compact)
+
+                titleContent
+                    .frame(minWidth: 72, maxWidth: .infinity, alignment: .leading)
 
                 if let attention = activeAttention {
                     ViewThatFits(in: .horizontal) {
@@ -70,16 +71,73 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: onFocus)
         }
-        .padding(.leading, showDragHandle ? 5 : 9)
-        .padding(.trailing, 9)
+        .padding(.leading, showDragHandle ? 4 : 8)
+        .padding(.trailing, 7)
         .frame(height: headerHeight)
-        .clipped()
         .background(headerBackground)
+        .clipped()
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color.white.opacity(colorScheme == .dark ? 0.08 : 0.45))
+                .frame(height: 0.75)
+                .allowsHitTesting(false)
+        }
         .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(CasperTokens.divider(colorScheme))
                 .frame(height: 1)
+                .allowsHitTesting(false)
         }
+    }
+
+    @ViewBuilder
+    private var titleContent: some View {
+        if let subtitle = state.subtitle {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    titleText
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text(verbatim: subtitle)
+                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(Color.primary.opacity(colorScheme == .dark ? 0.42 : 0.48))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                titleText
+            }
+        } else {
+            titleText
+        }
+    }
+
+    private var titleText: some View {
+        Text(verbatim: state.title)
+            .font(.system(size: 11.5, weight: state.isFocused ? .semibold : .medium))
+            .foregroundStyle(state.isFocused ? Color.primary.opacity(0.94) : Color.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+    }
+
+    private var headerBackground: some View {
+        let isDark = colorScheme == .dark
+        return ZStack {
+            CasperTokens.headerBaseFill(colorScheme)
+
+            if let tint = activeGlowTint {
+                let glow = tint.color(for: colorScheme)
+                RadialGradient(
+                    stops: [
+                        .init(color: glow.opacity(isDark ? 0.16 : 0.09), location: 0.0),
+                        .init(color: glow.opacity(isDark ? 0.05 : 0.02), location: 0.50),
+                        .init(color: .clear, location: 1.0),
+                    ],
+                    center: UnitPoint(x: 0.09, y: 0.50),
+                    startRadius: 2,
+                    endRadius: 140
+                )
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -93,33 +151,49 @@ struct CasperAttentionPill: View {
         CasperTokens.accent(for: kind, scheme: colorScheme)
     }
 
-    private var fillOpacity: Double {
-        if colorScheme == .dark {
-            return kind == .done ? 0.11 : 0.15
-        }
-        return 0.11
+    private var labelColor: Color {
+        CasperTokens.pillText(for: kind, scheme: colorScheme)
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        let isDark = colorScheme == .dark
+        HStack(spacing: 3.5) {
             Image(systemName: kind.symbolName)
                 .font(.system(size: kind == .needsInput ? 6.5 : 8.5, weight: .semibold))
-                .foregroundStyle(accent)
+                .foregroundStyle(labelColor)
             if !compact {
                 Text(verbatim: kind.label)
                     .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(accent)
+                    .foregroundStyle(labelColor)
             }
         }
-        .padding(.horizontal, compact ? 5 : 7)
-        .padding(.vertical, 2)
+        .padding(.horizontal, compact ? 5 : 6.5)
+        .padding(.vertical, 2.5)
         .background(
-            Capsule()
-                .fill(accent.opacity(fillOpacity))
+            Capsule().fill(
+                LinearGradient(
+                    colors: isDark
+                        ? [accent.opacity(0.20), accent.opacity(0.09)]
+                        : [accent.opacity(0.16), accent.opacity(0.08)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
         )
         .overlay(
-            Capsule()
-                .strokeBorder(accent.opacity(0.45), lineWidth: 0.75)
+            Capsule().stroke(Color.black.opacity(isDark ? 0.30 : 0.08), lineWidth: 1.0)
+        )
+        .overlay(
+            Capsule().stroke(
+                LinearGradient(
+                    colors: isDark
+                        ? [.white.opacity(0.32), accent.opacity(0.45)]
+                        : [.white.opacity(0.82), accent.opacity(0.55)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
         )
     }
 }
@@ -133,17 +207,13 @@ struct CasperPaneAttentionBorder: View {
     var body: some View {
         if !isFocused, let attention {
             let accent = CasperTokens.accent(for: attention, scheme: colorScheme)
-            VStack(spacing: 0) {
+            ZStack(alignment: .top) {
                 Rectangle()
-                    .fill(accent.opacity(colorScheme == .dark ? 0.92 : 0.85))
-                    .frame(height: 2.5)
-                Spacer(minLength: 0)
-            }
-            .overlay {
-                // Inset rounded hairline avoids macOS window corner clipping and adjacent seam mush.
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .inset(by: 2)
-                    .strokeBorder(accent.opacity(colorScheme == .dark ? 0.30 : 0.26), lineWidth: 1)
+                    .inset(by: 0.5)
+                    .strokeBorder(accent.opacity(colorScheme == .dark ? 0.28 : 0.24), lineWidth: 1)
+                Rectangle()
+                    .fill(accent.opacity(colorScheme == .dark ? 0.90 : 0.84))
+                    .frame(height: 2.0)
             }
             .allowsHitTesting(false)
         }
@@ -151,6 +221,7 @@ struct CasperPaneAttentionBorder: View {
 }
 
 struct CasperHeaderDragHandle: View {
+    @Environment(\.colorScheme) private var colorScheme
     let surfaceView: Ghostty.SurfaceView
 
     @State private var isHovering = false
@@ -167,7 +238,11 @@ struct CasperHeaderDragHandle: View {
 
             Image(systemName: "ellipsis")
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Color.primary.opacity(isHovering || isDragging ? 0.85 : 0.35))
+                .foregroundStyle(
+                    Color.primary.opacity(
+                        isHovering || isDragging ? 0.85 : (colorScheme == .dark ? 0.42 : 0.36)
+                    )
+                )
                 .allowsHitTesting(false)
         }
     }

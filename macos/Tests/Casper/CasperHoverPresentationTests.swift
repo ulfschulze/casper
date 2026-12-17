@@ -13,7 +13,7 @@ struct CasperHoverPresentationTests {
         #expect(runSingle.kind == .runCommand(isMultiline: false))
         #expect(runSingle.eyebrow == "RUN IN NEW WINDOW")
         #expect(runSingle.detail == "~/repos/casper · git status")
-        #expect(runSingle.shortcut == "⌘Click")
+        #expect(runSingle.shortcut == "⌘ Click")
 
         let runMulti = CasperHoverPresentation.resolve(
             url: "ghostty-run://?cmd=echo%20one%0Aecho%20two",
@@ -23,7 +23,7 @@ struct CasperHoverPresentationTests {
         #expect(runMulti.kind == .runCommand(isMultiline: true))
         #expect(runMulti.eyebrow == "RUN MULTILINE IN NEW WINDOW")
         #expect(runMulti.detail == "echo one ⏎ echo two")
-        #expect(runMulti.shortcut == "⇧⌘Click")
+        #expect(runMulti.shortcut == "⇧\u{2009}⌘ Click")
 
         let copy = CasperHoverPresentation.resolve(
             url: "ghostty-copy://?text=swift%20test",
@@ -32,7 +32,7 @@ struct CasperHoverPresentationTests {
         #expect(copy.kind == .copyText)
         #expect(copy.eyebrow == "COPY")
         #expect(copy.detail == "swift test")
-        #expect(copy.shortcut == "⌘Click")
+        #expect(copy.shortcut == "⌘ Click")
 
         let invalid = CasperHoverPresentation.resolve(
             url: "ghostty-run://?cmd=echo&extra=1",
@@ -44,13 +44,14 @@ struct CasperHoverPresentationTests {
     }
 
     @Test
-    func marksDeniedLinksBlockedRatherThanOpen() {
+    func marksDeniedLinksBlockedWithSpecificEyebrowAndCleanTarget() {
         let missing = CasperHoverPresentation.resolve(
             url: "file:///Users/ulf/this-file-should-never-exist-casper-test",
             isQuickLookActive: true
         )
         #expect(missing.kind == .blocked)
-        #expect(missing.eyebrow == "BLOCKED")
+        #expect(missing.eyebrow == "BLOCKED · NOT FOUND")
+        #expect(missing.detail == "/Users/ulf/this-file-should-never-exist-casper-test")
         #expect(missing.shortcut == nil)
 
         let bidi = CasperHoverPresentation.resolve(
@@ -58,7 +59,7 @@ struct CasperHoverPresentationTests {
             isQuickLookActive: false
         )
         #expect(bidi.kind == .blocked)
-        #expect(bidi.eyebrow == "BLOCKED")
+        #expect(bidi.eyebrow == "BLOCKED · UNSAFE LINK")
         #expect(bidi.shortcut == nil)
 
         let noHost = CasperHoverPresentation.resolve(
@@ -66,7 +67,7 @@ struct CasperHoverPresentationTests {
             isQuickLookActive: false
         )
         #expect(noHost.kind == .blocked)
-        #expect(noHost.eyebrow == "BLOCKED")
+        #expect(noHost.eyebrow == "BLOCKED · INVALID HOST")
         #expect(noHost.shortcut == nil)
     }
 
@@ -84,7 +85,7 @@ struct CasperHoverPresentationTests {
         )
         #expect(quickLook.kind == .quickLook)
         #expect(quickLook.eyebrow == "QUICKLOOK")
-        #expect(quickLook.shortcut == "⌥⌘Click")
+        #expect(quickLook.shortcut == "⌥\u{2009}⌘ Click")
 
         let quickLookCaptured = CasperHoverPresentation.resolve(
             url: tempFile.absoluteString,
@@ -92,7 +93,7 @@ struct CasperHoverPresentationTests {
             mouseCaptured: true
         )
         #expect(quickLookCaptured.kind == .quickLook)
-        #expect(quickLookCaptured.shortcut == "⇧⌥⌘Click")
+        #expect(quickLookCaptured.shortcut == "⇧\u{2009}⌥\u{2009}⌘ Click")
 
         let openDir = CasperHoverPresentation.resolve(
             url: FileManager.default.temporaryDirectory.absoluteString,
@@ -101,7 +102,7 @@ struct CasperHoverPresentationTests {
         )
         #expect(openDir.kind == .open)
         #expect(openDir.eyebrow == "OPEN")
-        #expect(openDir.shortcut == "⌘Click")
+        #expect(openDir.shortcut == "⌘ Click")
 
         let web = CasperHoverPresentation.resolve(
             url: "https://ghostty.org/docs",
@@ -110,6 +111,6 @@ struct CasperHoverPresentationTests {
         #expect(web.kind == .open)
         #expect(web.eyebrow == "OPEN")
         #expect(web.detail == "https://ghostty.org/docs")
-        #expect(web.shortcut == "⌘Click")
+        #expect(web.shortcut == "⌘ Click")
     }
 }
