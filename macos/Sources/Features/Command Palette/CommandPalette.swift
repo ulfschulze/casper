@@ -129,15 +129,17 @@ struct CommandPaletteView: View {
 
                         case .move(.up):
                             if filteredOptions.isEmpty { break }
-                            let current = selectedIndex ?? UInt(filteredOptions.count)
+                            let count = UInt(filteredOptions.count)
+                            let current = min(selectedIndex ?? count, count)
                             selectedIndex = (current == 0)
-                                ? UInt(filteredOptions.count - 1)
+                                ? count - 1
                                 : current - 1
 
                         case .move(.down):
                             if filteredOptions.isEmpty { break }
+                            let count = UInt(filteredOptions.count)
                             let current = selectedIndex ?? UInt.max
-                            selectedIndex = (current >= UInt(filteredOptions.count - 1))
+                            selectedIndex = (current >= count - 1)
                                 ? 0
                                 : current + 1
 
@@ -147,16 +149,21 @@ struct CommandPaletteView: View {
                         }
                     }
                     .onChange(of: query) { newValue in
-                        // If the user types a query then we want to make sure the first
-                        // value is selected. If the user clears the query and we were selecting
-                        // the first, we unset any selection.
+                        let count = filteredOptions.count
+                        guard count > 0 else {
+                            selectedIndex = nil
+                            return
+                        }
                         if !newValue.isEmpty {
-                            if selectedIndex == nil {
-                                selectedIndex = 0
+                            if let selectedIndex, selectedIndex < UInt(count) {
+                                return
                             }
-                        } else {
-                            if let selectedIndex, selectedIndex == 0 {
+                            selectedIndex = 0
+                        } else if let selectedIndex {
+                            if selectedIndex == 0 {
                                 self.selectedIndex = nil
+                            } else if selectedIndex >= UInt(count) {
+                                self.selectedIndex = UInt(count - 1)
                             }
                         }
                     }
@@ -189,6 +196,7 @@ struct CommandPaletteView: View {
                 }
         }
         .frame(maxWidth: 560)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .modifier(
             CasperGlassSurface(
                 isCapsule: false,

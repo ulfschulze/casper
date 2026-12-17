@@ -4,19 +4,12 @@ struct URLHoverBanner: View {
     // True if we're hovering over the left URL view, so we can show it on the right.
     @State private var isHoveringURLLeft: Bool = false
     let url: String
+    var workingDirectory: String?
     var isQuickLookActive: Bool = false
     var mouseCaptured: Bool = false
     var reduceTransparencyOverride: Bool?
 
-    private var presentation: CasperHoverPresentation {
-        CasperHoverPresentation.resolve(
-            url: url,
-            isQuickLookActive: isQuickLookActive,
-            mouseCaptured: mouseCaptured
-        )
-    }
-
-    private var tint: CasperPhosphorTint {
+    private func tint(for presentation: CasperHoverPresentation) -> CasperPhosphorTint {
         switch presentation.kind {
         case .quickLook, .runCommand, .open: .cyan
         case .copyText: .emerald
@@ -25,7 +18,7 @@ struct URLHoverBanner: View {
         }
     }
 
-    private var eyebrowTone: CasperEyebrowTone {
+    private func eyebrowTone(for presentation: CasperHoverPresentation) -> CasperEyebrowTone {
         switch presentation.kind {
         case .quickLook, .runCommand, .open: .accent(.cyan)
         case .copyText: .accent(.emerald)
@@ -35,11 +28,18 @@ struct URLHoverBanner: View {
     }
 
     var body: some View {
+        let presentation = CasperHoverPresentation.resolve(
+            url: url,
+            workingDirectory: workingDirectory,
+            isQuickLookActive: isQuickLookActive,
+            mouseCaptured: mouseCaptured
+        )
+
         ZStack(alignment: .bottom) {
             if isHoveringURLLeft {
                 HStack {
                     Spacer(minLength: 16)
-                    pillView
+                    pillView(for: presentation)
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 10)
@@ -50,11 +50,11 @@ struct URLHoverBanner: View {
                 // Keep a lightweight hover target on the left without rendering a hidden glass copy.
                 Group {
                     if isHoveringURLLeft {
-                        pillContent
+                        pillContent(for: presentation)
                             .hidden()
                             .contentShape(Capsule())
                     } else {
-                        pillView
+                        pillView(for: presentation)
                     }
                 }
                 .onHover { hovering in
@@ -67,12 +67,12 @@ struct URLHoverBanner: View {
         }
     }
 
-    private var pillView: some View {
-        pillContent
+    private func pillView(for presentation: CasperHoverPresentation) -> some View {
+        pillContent(for: presentation)
             .modifier(
                 CasperGlassSurface(
                     isCapsule: true,
-                    tint: tint,
+                    tint: tint(for: presentation),
                     shadowRadius: 12,
                     shadowY: 5,
                     reduceTransparencyOverride: reduceTransparencyOverride
@@ -80,10 +80,10 @@ struct URLHoverBanner: View {
             )
     }
 
-    private var pillContent: some View {
+    private func pillContent(for presentation: CasperHoverPresentation) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1.5) {
-                CasperEyebrow(text: presentation.eyebrow, tone: eyebrowTone)
+                CasperEyebrow(text: presentation.eyebrow, tone: eyebrowTone(for: presentation))
                 Text(verbatim: presentation.detail)
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(.primary)

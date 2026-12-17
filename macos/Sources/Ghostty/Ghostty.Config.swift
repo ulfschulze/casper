@@ -718,7 +718,7 @@ extension Ghostty {
             guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return [] }
             guard v.len > 0 else { return [] }
             let buffer = UnsafeBufferPointer(start: v.commands, count: v.len)
-            return buffer.map { Ghostty.Command(cValue: $0) }
+            return buffer.compactMap { Ghostty.Command(cValue: $0).casperNormalized() }
         }
 
         var progressStyle: Bool {

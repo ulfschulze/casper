@@ -138,6 +138,7 @@ extension Ghostty {
                     if let url = surfaceView.hoverUrl {
                         URLHoverBanner(
                             url: url,
+                            workingDirectory: surfaceView.pwd,
                             isQuickLookActive: surfaceView.casperQuickLookModifierActive,
                             mouseCaptured: surfaceView.surfaceModel?.mouseCaptured ?? false
                         )
@@ -388,10 +389,13 @@ extension Ghostty {
 
         var body: some View {
             GeometryReader { geo in
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.primary.opacity(0.55))
+                let isCompact = geo.size.width < 290
+                HStack(spacing: isCompact ? 3 : 6) {
+                    if !isCompact {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Color.primary.opacity(0.55))
+                    }
 
                     BackportSelectionTextField(
                         "Search",
@@ -400,7 +404,11 @@ extension Ghostty {
                     )
                     .textFieldStyle(.plain)
                     .font(.system(size: 13, weight: .regular))
-                    .frame(minWidth: 72, idealWidth: 156, maxWidth: 176)
+                    .frame(
+                        minWidth: isCompact ? 48 : 72,
+                        idealWidth: isCompact ? 76 : 156,
+                        maxWidth: 176
+                    )
                     .padding(.vertical, 4)
                     .focused($isSearchFieldFocused)
                     .onChange(of: searchState.needle.text) { _ in
@@ -435,19 +443,21 @@ extension Ghostty {
 
                     if let selected = searchState.selected {
                         Text("\(selected + 1)/\(searchState.total, default: "?")")
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .font(.system(size: isCompact ? 10.5 : 11, weight: .regular, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .fixedSize()
                     } else if let total = searchState.total {
                         Text("-/\(total)")
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .font(.system(size: isCompact ? 10.5 : 11, weight: .regular, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .monospacedDigit()
                             .fixedSize()
                     }
 
-                    CasperHairlineDivider(height: 16)
+                    if !isCompact {
+                        CasperHairlineDivider(height: 16)
+                    }
 
                     Button(action: {
                         _ = surfaceView.navigateSearchToNext()
@@ -455,7 +465,7 @@ extension Ghostty {
                         Image(systemName: "chevron.up")
                             .font(.system(size: 11, weight: .semibold))
                     })
-                    .buttonStyle(SearchButtonStyle())
+                    .buttonStyle(SearchButtonStyle(compact: isCompact))
 
                     Button(action: {
                         guard let surface = surfaceView.surface else { return }
@@ -465,16 +475,16 @@ extension Ghostty {
                         Image(systemName: "chevron.down")
                             .font(.system(size: 11, weight: .semibold))
                     })
-                    .buttonStyle(SearchButtonStyle())
+                    .buttonStyle(SearchButtonStyle(compact: isCompact))
 
                     Button(action: onClose) {
                         Image(systemName: "xmark")
                             .font(.system(size: 10.5, weight: .semibold))
                     }
-                    .buttonStyle(SearchButtonStyle())
+                    .buttonStyle(SearchButtonStyle(compact: isCompact))
                 }
-                .padding(.leading, 11)
-                .padding(.trailing, 8)
+                .padding(.leading, isCompact ? 8 : 11)
+                .padding(.trailing, isCompact ? 6 : 8)
                 .padding(.vertical, 5)
                 .modifier(
                     CasperGlassSurface(
@@ -569,12 +579,14 @@ extension Ghostty {
         }
 
         struct SearchButtonStyle: ButtonStyle {
+            var compact: Bool = false
             @State private var isHovered = false
 
             func makeBody(configuration: Configuration) -> some View {
+                let size: CGFloat = compact ? 20 : 22
                 configuration.label
                     .foregroundStyle(isHovered || configuration.isPressed ? .primary : .secondary)
-                    .frame(width: 22, height: 22)
+                    .frame(width: size, height: size)
                     .background(
                         Circle()
                             .fill(backgroundColor(isPressed: configuration.isPressed))

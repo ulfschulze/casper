@@ -183,6 +183,8 @@ struct CasperAttentionPill: View {
         .overlay(
             Capsule().stroke(Color.black.opacity(isDark ? 0.30 : 0.08), lineWidth: 1.0)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(kind.label)
         .overlay(
             Capsule().stroke(
                 LinearGradient(

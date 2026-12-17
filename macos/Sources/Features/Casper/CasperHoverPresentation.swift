@@ -16,9 +16,11 @@ struct CasperHoverPresentation: Equatable, Sendable {
     let detail: String
     let shortcut: String?
 
-    /// Classifies hovered links in the exact dispatch order of `CasperActionDispatcher.openTerminalURL`.
+    /// Classifies hovered links in the exact dispatch order of `CasperActionDispatcher.openTerminalURL`,
+    /// also resolving existing relative paths against `workingDirectory` to match Ghostty's link click path.
     static func resolve(
         url: String,
+        workingDirectory: String? = nil,
         isQuickLookActive: Bool,
         mouseCaptured: Bool = false
     ) -> CasperHoverPresentation {
@@ -26,7 +28,8 @@ struct CasperHoverPresentation: Equatable, Sendable {
             return resolveAction(actionResult, mouseCaptured: mouseCaptured)
         }
 
-        let target = UntrustedURL(url)
+        let effectiveTarget = resolveRelativePathIfPresent(url, workingDirectory: workingDirectory) ?? url
+        let target = UntrustedURL(effectiveTarget)
         switch target.decision {
         case .deny(let reason):
             return CasperHoverPresentation(
@@ -60,6 +63,30 @@ struct CasperHoverPresentation: Equatable, Sendable {
                 shortcut: mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
             )
         }
+    }
+
+    private static func resolveRelativePathIfPresent(
+        _ raw: String,
+        workingDirectory: String?
+    ) -> String? {
+        guard
+            let workingDirectory,
+            !workingDirectory.isEmpty,
+            !raw.isEmpty,
+            !raw.hasPrefix("/"),
+            !raw.hasPrefix("~/"),
+            !UntrustedURL.containsUnsafeCharacters(raw),
+            URL(string: raw)?.scheme == nil
+        else {
+            return nil
+        }
+
+        let base = URL(filePath: workingDirectory, directoryHint: .isDirectory)
+        let candidate = URL(filePath: raw, relativeTo: base).standardizedFileURL.path
+        guard FileManager.default.fileExists(atPath: candidate) else {
+            return nil
+        }
+        return candidate
     }
 
     private static func blockedEyebrow(for reason: UntrustedURL.DenialReason) -> String {

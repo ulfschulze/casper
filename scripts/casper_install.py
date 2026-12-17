@@ -18,6 +18,7 @@ from pathlib import Path
 BUNDLE_ID = "com.ulfschulze.casper"
 APP_NAME = "Casper"
 BUNDLED_THEME_NAMES = ("Casper Dark", "Casper Light")
+STALE_GHOSTTY_APP_PREFIX = "/Applications/Ghostty.app"
 LOCKED_INSTALL_TEAM_ID = "D3WB9BJRRB"
 DEST_APP = Path("/Applications/Casper.app")
 LSREGISTER_PATH = Path(
@@ -269,6 +270,9 @@ def stamp_casper_bundle(
         shutil.rmtree(dock_plugin)
 
     stamp_info_plist(dest_app / "Contents" / "Info.plist", stamp.commit_sha)
+    unregister_from_launch_services(
+        source_app / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Updater.app"
+    )
     unregister_from_launch_services(source_app)
     # Remove the unstamped Xcode output bundle so its embedded DockTilePlugin.plugin
     # cannot linger on disk and trigger macOS Background/Login Item notifications.
@@ -381,20 +385,43 @@ def rollback_swap(dest_app: Path, backup: Path) -> None:
         ) from restore_err
 
 
+def _remove_tree_if_exists(path: Path) -> None:
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def _recover_failed_swap(
+    dest_app: Path,
+    backup: Path,
+    *,
+    moved_old: bool,
+    installed_new: bool,
+) -> None:
+    if moved_old:
+        rollback_swap(dest_app, backup)
+    elif installed_new:
+        _remove_tree_if_exists(dest_app)
+
+
 def swap_and_verify_bundle(staging: Path, dest_app: Path, backup: Path) -> None:
-    moved_old = dest_app.exists()
+    if backup.exists():
+        raise RuntimeError(f"Refusing to overwrite existing backup path: {backup}")
+
+    moved_old = False
+    installed_new = False
     try:
-        if moved_old:
+        if dest_app.exists():
             dest_app.rename(backup)
+            moved_old = True
         staging.rename(dest_app)
+        installed_new = True
         run(["codesign", "--verify", "--deep", "--strict", str(dest_app)], capture=True)
     except Exception:
-        if moved_old:
-            rollback_swap(dest_app, backup)
+        _recover_failed_swap(dest_app, backup, moved_old=moved_old, installed_new=installed_new)
         raise
 
-    if moved_old and backup.exists():
-        shutil.rmtree(backup, ignore_errors=True)
+    if moved_old:
+        _remove_tree_if_exists(backup)
 
 
 def register_with_launch_services(app_path: Path) -> None:
@@ -415,25 +442,52 @@ def ensure_not_running_inside_casper() -> None:
         )
 
 
+def _scrub_ghostty_paths(raw: str) -> str | None:
+    parts = [p for p in raw.split(":") if not p.startswith(STALE_GHOSTTY_APP_PREFIX)]
+    return ":".join(parts) if any(parts) else None
+
+
+def clean_launch_env(env: dict[str, str]) -> dict[str, str]:
+    drop_keys = {"GHOSTTY_RESOURCES_DIR", "GHOSTTY_BIN_DIR", "TERMINFO"}
+    cleaned = {k: v for k, v in env.items() if k not in drop_keys}
+    for key in ("PATH", "MANPATH", "XDG_DATA_DIRS"):
+        raw = cleaned.get(key)
+        if not raw or STALE_GHOSTTY_APP_PREFIX not in raw:
+            continue
+        scrubbed = _scrub_ghostty_paths(raw)
+        if scrubbed is not None:
+            cleaned[key] = scrubbed
+        elif key != "PATH":
+            cleaned.pop(key, None)
+    return cleaned
+
+
 def atomic_install_app(built_casper: Path, dest_app: Path, *, relaunch: bool) -> None:
     ensure_not_running_inside_casper()
     was_running = is_casper_running()
 
-    with tempfile.TemporaryDirectory(
-        prefix=f".{APP_NAME}.stage.", dir=str(dest_app.parent)
-    ) as stage_parent:
-        staging = Path(stage_parent) / f"{APP_NAME}.app"
-        backup = dest_app.parent / f".{APP_NAME}.app.backup.{os.getpid()}"
-        run(["ditto", str(built_casper), str(staging)])
-        run(["codesign", "--verify", "--deep", "--strict", str(staging)], capture=True)
-        if was_running:
-            quit_running_casper()
-        swap_and_verify_bundle(staging, dest_app, backup)
+    backup_parent = Path(
+        tempfile.mkdtemp(prefix=f".{APP_NAME}.backup.", dir=str(dest_app.parent))
+    )
+    backup = backup_parent / f"{APP_NAME}.app"
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix=f".{APP_NAME}.stage.", dir=str(dest_app.parent)
+        ) as stage_parent:
+            staging = Path(stage_parent) / f"{APP_NAME}.app"
+            run(["ditto", str(built_casper), str(staging)])
+            run(["codesign", "--verify", "--deep", "--strict", str(staging)], capture=True)
+            unregister_from_launch_services(staging)
+            if was_running:
+                quit_running_casper()
+            swap_and_verify_bundle(staging, dest_app, backup)
+    finally:
+        if not backup.exists():
+            shutil.rmtree(backup_parent, ignore_errors=True)
 
     register_with_launch_services(dest_app)
     if relaunch or was_running:
-        launch_env = {k: v for k, v in os.environ.items() if k != "GHOSTTY_RESOURCES_DIR"}
-        run(["open", "-a", str(dest_app)], env=launch_env)
+        run(["open", "-a", str(dest_app)], env=clean_launch_env(dict(os.environ)))
 
 
 def git_commit_sha(repo_root: Path) -> str:

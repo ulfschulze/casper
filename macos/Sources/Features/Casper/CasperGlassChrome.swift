@@ -59,8 +59,9 @@ struct CasperGlassSurface: ViewModifier {
     @ViewBuilder
     private func applyGlass<V: View>(_ view: V, shape: AnyShape) -> some View {
         if effectiveReduceTransparency {
-            // Solid shape fill avoids AppKit material rectangular layer bleed outside curved capsules.
-            view
+            // Solid shape fill avoids AppKit material rectangular layer bleed outside curved capsules;
+            // contentShape preserves hit-testing because the optical backdrop disables it.
+            view.contentShape(shape)
         } else if #available(macOS 26.0, *) {
             view.glassEffect(.regular, in: shape)
         } else {

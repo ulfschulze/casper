@@ -50,4 +50,46 @@ struct CasperBrandingTests {
         #expect(CasperBranding.rebrandTitle("Ghostty") == "Casper")
         #expect(CasperBranding.rebrandTitle("~/repos/ghostty") == "~/repos/ghostty")
     }
+
+    @Test
+    func scrubsStaleStockGhosttyPathsWithoutTouchingCasperOrUserEntries() {
+        #expect(
+            CasperBranding.scrubStaleGhosttyPaths(
+                from: "/opt/homebrew/bin:/Applications/Ghostty.app/Contents/MacOS:/Applications/Casper.app/Contents/MacOS"
+            ) == "/opt/homebrew/bin:/Applications/Casper.app/Contents/MacOS"
+        )
+        #expect(
+            CasperBranding.scrubStaleGhosttyPaths(
+                from: ":/Applications/Ghostty.app/Contents/Resources/man"
+            ) == nil
+        )
+        #expect(
+            CasperBranding.scrubStaleGhosttyPaths(
+                from: ":/opt/homebrew/share/man:/Applications/Ghostty.app/Contents/Resources/man"
+            ) == ":/opt/homebrew/share/man"
+        )
+    }
+
+    @Test
+    func normalizesCommandPaletteEntriesForCasper() {
+        let update = Ghostty.Command(
+            title: "Check for Updates",
+            description: "Check for updates to the application.",
+            action: "check_for_updates",
+            actionKey: "check_for_updates"
+        )
+        #expect(update.casperNormalized(updatesDisabled: true) == nil)
+        #expect(update.casperNormalized(updatesDisabled: false)?.actionKey == "check_for_updates")
+
+        let mascot = Ghostty.Command(
+            title: "Ghostty",
+            description: "Put a little Ghostty in your terminal.",
+            action: "text:👻",
+            actionKey: "text"
+        )
+        let normalized = mascot.casperNormalized(updatesDisabled: true)
+        #expect(normalized?.title == "Casper")
+        #expect(normalized?.description == "Put a little Casper in your terminal.")
+        #expect(normalized?.action == "text:👻")
+    }
 }

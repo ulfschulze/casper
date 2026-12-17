@@ -242,12 +242,62 @@ class CasperInstallTests(unittest.TestCase):
                     casper_install.BundleStampSpec(icns_path=icns, commit_sha="abc123456"),
                 )
 
-            mock_unreg.assert_called_once_with(src)
+            mock_unreg.assert_any_call(
+                src / "Contents" / "Frameworks" / "Sparkle.framework" / "Versions" / "B" / "Updater.app"
+            )
+            mock_unreg.assert_any_call(src)
             self.assertFalse(src.exists())
             self.assertTrue(dst.is_dir())
             self.assertFalse((dst / "Contents" / "PlugIns" / "DockTilePlugin.plugin").exists())
             self.assertFalse((dst / "Contents" / "Resources" / "Ghostty.icns").exists())
             self.assertEqual((dst / "Contents" / "Resources" / "Casper.icns").read_bytes(), b"new-icns")
+
+    def test_swap_refuses_preexisting_backup_and_cleans_failed_first_install(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / "Casper.app"
+            staging = root / "staging.app"
+            backup = root / "backup.app"
+
+            dest.mkdir()
+            (dest / "marker").write_text("healthy")
+            staging.mkdir()
+            backup.mkdir()
+            (backup / "marker").write_text("stale-backup")
+
+            with self.assertRaises(RuntimeError):
+                casper_install.swap_and_verify_bundle(staging, dest, backup)
+            self.assertEqual((dest / "marker").read_text(), "healthy")
+
+            # First install failure leaves no rejected bundle at destination.
+            first_dest = root / "FreshCasper.app"
+            fresh_backup = root / "fresh-backup.app"
+            with mock.patch.object(
+                casper_install,
+                "run",
+                side_effect=subprocess.CalledProcessError(1, ["codesign"]),
+            ):
+                with self.assertRaises(subprocess.CalledProcessError):
+                    casper_install.swap_and_verify_bundle(staging, first_dest, fresh_backup)
+            self.assertFalse(first_dest.exists())
+
+    def test_clean_launch_env_strips_ghostty_vars_and_paths(self) -> None:
+        raw = {
+            "HOME": "/Users/ulf",
+            "GHOSTTY_RESOURCES_DIR": "/Applications/Ghostty.app/Contents/Resources/ghostty",
+            "GHOSTTY_BIN_DIR": "/Applications/Ghostty.app/Contents/MacOS",
+            "TERMINFO": "/Applications/Ghostty.app/Contents/Resources/terminfo",
+            "PATH": "/opt/homebrew/bin:/Applications/Ghostty.app/Contents/MacOS:/usr/bin",
+            "MANPATH": ":/Applications/Ghostty.app/Contents/Resources/man",
+            "XDG_DATA_DIRS": "/usr/local/share:/Applications/Ghostty.app/Contents/Resources",
+        }
+        cleaned = casper_install.clean_launch_env(raw)
+        self.assertNotIn("GHOSTTY_RESOURCES_DIR", cleaned)
+        self.assertNotIn("GHOSTTY_BIN_DIR", cleaned)
+        self.assertNotIn("TERMINFO", cleaned)
+        self.assertEqual(cleaned["PATH"], "/opt/homebrew/bin:/usr/bin")
+        self.assertNotIn("MANPATH", cleaned)
+        self.assertEqual(cleaned["XDG_DATA_DIRS"], "/usr/local/share")
 
 
 if __name__ == "__main__":

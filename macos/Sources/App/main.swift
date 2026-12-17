@@ -2,13 +2,8 @@ import AppKit
 import Cocoa
 import GhosttyKit
 
-// Pin Casper's own bundled resources before libghostty initializes so a stale
-// inherited GHOSTTY_RESOURCES_DIR from another terminal never breaks shell
-// integration or bundled themes.
-if let bundledResources = Bundle.main.resourceURL?.appendingPathComponent("ghostty").path,
-   FileManager.default.fileExists(atPath: bundledResources) {
-    setenv("GHOSTTY_RESOURCES_DIR", bundledResources, 1)
-}
+// Pin Casper's bundled resources and strip stale stock-Ghostty paths before libghostty initializes.
+CasperBranding.sanitizeInheritedEnvironment()
 
 // Initialize Ghostty global state. We do this once right away because the
 // CLI APIs require it and it lets us ensure it is done immediately for the

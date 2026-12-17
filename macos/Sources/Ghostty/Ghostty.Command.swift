@@ -36,5 +36,27 @@ extension Ghostty {
             self.action = String(cString: cValue.action)
             self.actionKey = String(cString: cValue.action_key)
         }
+
+        init(title: String, description: String, action: String, actionKey: String) {
+            self.title = title
+            self.description = description
+            self.action = action
+            self.actionKey = actionKey
+        }
+
+        func casperNormalized(updatesDisabled: Bool = UpdateController.updatesDisabledInCasper) -> Self? {
+            if updatesDisabled && actionKey == "check_for_updates" {
+                return nil
+            }
+            if action == "text:👻" && title == "Ghostty" {
+                return Self(
+                    title: CasperBranding.appName,
+                    description: description.replacingOccurrences(of: "Ghostty", with: CasperBranding.appName),
+                    action: action,
+                    actionKey: actionKey
+                )
+            }
+            return self
+        }
     }
 }

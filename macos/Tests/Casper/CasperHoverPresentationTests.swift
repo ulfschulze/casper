@@ -119,4 +119,52 @@ struct CasperHoverPresentationTests {
         #expect(web.detail == "https://ghostty.org/docs")
         #expect(web.shortcut == "⌘ Click")
     }
+
+    @Test
+    func resolvesExistingRelativeFilesAgainstWorkingDirectory() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("casper-rel-hover-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let subDir = tempDir.appendingPathComponent("src/config")
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let file = subDir.appendingPathComponent("url.zig")
+        try "// test".write(to: file, atomically: true, encoding: .utf8)
+
+        let openRel = CasperHoverPresentation.resolve(
+            url: "src/config/url.zig",
+            workingDirectory: tempDir.path,
+            isQuickLookActive: false
+        )
+        #expect(openRel.kind == .open)
+        #expect(openRel.eyebrow == "OPEN")
+        #expect(openRel.shortcut == "⌘ Click")
+        #expect(openRel.detail.hasSuffix("/src/config/url.zig"))
+
+        let quickLookRel = CasperHoverPresentation.resolve(
+            url: "src/config/url.zig",
+            workingDirectory: tempDir.path,
+            isQuickLookActive: true
+        )
+        #expect(quickLookRel.kind == .quickLook)
+        #expect(quickLookRel.eyebrow == "QUICKLOOK")
+        #expect(quickLookRel.shortcut == "⌥\u{2009}⌘ Click")
+
+        let missingRel = CasperHoverPresentation.resolve(
+            url: "src/config/does-not-exist.zig",
+            workingDirectory: tempDir.path,
+            isQuickLookActive: true
+        )
+        #expect(missingRel.kind == .blocked)
+        #expect(missingRel.eyebrow == "BLOCKED · INVALID URL")
+
+        let bidiRel = CasperHoverPresentation.resolve(
+            url: "src/config/\u{202E}url.zig",
+            workingDirectory: tempDir.path,
+            isQuickLookActive: true
+        )
+        #expect(bidiRel.kind == .blocked)
+        #expect(bidiRel.eyebrow == "BLOCKED · UNSAFE LINK")
+    }
 }
