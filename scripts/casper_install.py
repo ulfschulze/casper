@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import hashlib
 import os
 import plistlib
 import shutil
@@ -16,11 +17,13 @@ from pathlib import Path
 
 BUNDLE_ID = "com.ulfschulze.casper"
 APP_NAME = "Casper"
+LOCKED_INSTALL_TEAM_ID = "D3WB9BJRRB"
 DEST_APP = Path("/Applications/Casper.app")
 LSREGISTER_PATH = Path(
     "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
     "LaunchServices.framework/Support/lsregister"
 )
+CORE_INPUT_PATHS = ("src", "pkg", "build.zig", "build.zig.zon")
 ICON_SIZES = [
     (16, "icon_16x16.png"),
     (32, "icon_16x16@2x.png"),
@@ -67,10 +70,36 @@ def clean_xcode_env() -> dict[str, str]:
     }
 
 
+def compute_core_fingerprint(repo_root: Path) -> str:
+    digest = hashlib.sha256()
+    for rel in CORE_INPUT_PATHS:
+        rev = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", f"HEAD:{rel}"],
+            text=True,
+            capture_output=True,
+            check=True,
+        ).stdout.strip()
+        digest.update(f"{rel}:{rev}\n".encode("utf-8"))
+    dirty = subprocess.run(
+        ["git", "-C", str(repo_root), "diff", "--", *CORE_INPUT_PATHS],
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout
+    digest.update(dirty.encode("utf-8"))
+    return digest.hexdigest()
+
+
 def ensure_xcframework(repo_root: Path, *, rebuild_core: bool) -> None:
     xcframework = repo_root / "macos" / "GhosttyKit.xcframework"
-    if xcframework.exists() and not rebuild_core:
-        return
+    stamp_file = repo_root / "macos" / "build" / ".casper-core-fingerprint"
+    current_fp = compute_core_fingerprint(repo_root)
+    recorded_fp = stamp_file.read_text().strip() if stamp_file.is_file() else ""
+
+    if not rebuild_core and xcframework.exists():
+        if recorded_fp == current_fp:
+            return
+
     print("==> Building native ReleaseFast GhosttyKit.xcframework...")
     run(
         [
@@ -82,6 +111,8 @@ def ensure_xcframework(repo_root: Path, *, rebuild_core: bool) -> None:
         ],
         cwd=repo_root,
     )
+    stamp_file.parent.mkdir(parents=True, exist_ok=True)
+    stamp_file.write_text(f"{current_fp}\n")
 
 
 def generate_icns(source_png: Path, out_icns: Path) -> None:
@@ -211,6 +242,7 @@ def stamp_casper_bundle(
         shutil.rmtree(dock_plugin)
 
     stamp_info_plist(dest_app / "Contents" / "Info.plist", commit_sha)
+    unregister_from_launch_services(source_app)
 
 
 def verify_codesign_identity(app_path: Path, spec: SigningSpec) -> None:
@@ -225,8 +257,8 @@ def verify_codesign_identity(app_path: Path, spec: SigningSpec) -> None:
     is_adhoc = actual_team in ("", "not set")
     if is_adhoc and not spec.allow_adhoc:
         raise RuntimeError(
-            "Refusing to install ad-hoc signed Casper.app "
-            "(pass CASPER_TEAM_ID=<TEAM_ID> or CASPER_ALLOW_ADHOC=1)"
+            "Refusing ad-hoc signed Casper.app "
+            f"(pass CASPER_TEAM_ID={LOCKED_INSTALL_TEAM_ID} or --allow-adhoc with --build-only)"
         )
 
 
@@ -266,35 +298,70 @@ def is_casper_running() -> bool:
         text=True,
         capture_output=True,
     )
-    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Unable to query whether Casper is running (rc={proc.returncode}): {proc.stderr.strip()}"
+        )
+    answer = proc.stdout.strip().lower()
+    if answer == "true":
+        return True
+    if answer == "false":
+        return False
+    raise RuntimeError(f"Unexpected running-state response for Casper: '{answer}'")
 
 
-def quit_running_casper() -> None:
-    subprocess.run(
+def quit_running_casper(*, timeout_seconds: float = 8.0) -> None:
+    proc = subprocess.run(
         ["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'],
+        text=True,
         capture_output=True,
     )
-    deadline = time.monotonic() + 8.0
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Failed to request Casper quit (rc={proc.returncode}): {proc.stderr.strip()}"
+        )
+    deadline = time.monotonic() + timeout_seconds
     while time.monotonic() < deadline:
         if not is_casper_running():
             return
         time.sleep(0.25)
+    raise RuntimeError(
+        "Casper is still running after quit timeout (quit may have been cancelled); "
+        "aborting installation to preserve the existing app."
+    )
 
 
-def swap_staged_bundle(staging: Path, dest_app: Path, backup: Path) -> None:
-    moved_old = False
+def restore_backup(dest_app: Path, backup: Path) -> None:
+    if not backup.exists():
+        return
+    if dest_app.exists():
+        shutil.rmtree(dest_app)
+    backup.rename(dest_app)
+
+
+def rollback_swap(dest_app: Path, backup: Path) -> None:
     try:
-        if dest_app.exists():
+        restore_backup(dest_app, backup)
+    except Exception as restore_err:
+        raise RuntimeError(
+            f"Install failed and rollback could not restore {backup}: {restore_err}"
+        ) from restore_err
+
+
+def swap_and_verify_bundle(staging: Path, dest_app: Path, backup: Path) -> None:
+    moved_old = dest_app.exists()
+    try:
+        if moved_old:
             dest_app.rename(backup)
-            moved_old = True
         staging.rename(dest_app)
+        run(["codesign", "--verify", "--deep", "--strict", str(dest_app)], capture=True)
     except Exception:
-        if moved_old and backup.exists():
-            backup.rename(dest_app)
+        if moved_old:
+            rollback_swap(dest_app, backup)
         raise
-    finally:
-        if backup.exists() and dest_app.exists():
-            shutil.rmtree(backup, ignore_errors=True)
+
+    if moved_old and backup.exists():
+        shutil.rmtree(backup, ignore_errors=True)
 
 
 def register_with_launch_services(app_path: Path) -> None:
@@ -302,23 +369,34 @@ def register_with_launch_services(app_path: Path) -> None:
         subprocess.run([str(LSREGISTER_PATH), "-f", str(app_path)], capture_output=True)
 
 
+def unregister_from_launch_services(app_path: Path) -> None:
+    if LSREGISTER_PATH.is_file() and app_path.exists():
+        subprocess.run([str(LSREGISTER_PATH), "-u", str(app_path)], capture_output=True)
+
+
+def ensure_not_running_inside_casper() -> None:
+    if os.environ.get("__CFBundleIdentifier") == BUNDLE_ID:
+        raise RuntimeError(
+            "Refusing to install from inside a running Casper window (quitting Casper would "
+            "terminate this installer). Run scripts/install-casper.sh from stock Ghostty or another terminal."
+        )
+
+
 def atomic_install_app(built_casper: Path, dest_app: Path, *, relaunch: bool) -> None:
-    pid = os.getpid()
-    staging = dest_app.parent / f".{APP_NAME}.app.staging.{pid}"
-    backup = dest_app.parent / f".{APP_NAME}.app.backup.{pid}"
+    ensure_not_running_inside_casper()
     was_running = is_casper_running()
 
-    try:
+    with tempfile.TemporaryDirectory(
+        prefix=f".{APP_NAME}.stage.", dir=str(dest_app.parent)
+    ) as stage_parent:
+        staging = Path(stage_parent) / f"{APP_NAME}.app"
+        backup = dest_app.parent / f".{APP_NAME}.app.backup.{os.getpid()}"
         run(["ditto", str(built_casper), str(staging)])
         run(["codesign", "--verify", "--deep", "--strict", str(staging)], capture=True)
         if was_running:
             quit_running_casper()
-        swap_staged_bundle(staging, dest_app, backup)
-    finally:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
+        swap_and_verify_bundle(staging, dest_app, backup)
 
-    run(["codesign", "--verify", "--deep", "--strict", str(dest_app)], capture=True)
     register_with_launch_services(dest_app)
     if relaunch or was_running:
         run(["open", "-a", str(dest_app)])
@@ -331,6 +409,34 @@ def git_commit_sha(repo_root: Path) -> str:
         capture_output=True,
     )
     return proc.stdout.strip() if proc.returncode == 0 else "dev"
+
+
+def validate_build_only_signing(args: argparse.Namespace) -> None:
+    if args.team_id or args.allow_adhoc:
+        return
+    raise ValueError(
+        f"set CASPER_TEAM_ID={LOCKED_INSTALL_TEAM_ID} (or pass --allow-adhoc with --build-only)"
+    )
+
+
+def validate_install_signing(args: argparse.Namespace) -> None:
+    if args.allow_adhoc and not args.team_id:
+        raise ValueError(
+            "--allow-adhoc is restricted to --build-only; installing to /Applications/Casper.app "
+            f"requires CASPER_TEAM_ID={LOCKED_INSTALL_TEAM_ID}."
+        )
+    if args.team_id != LOCKED_INSTALL_TEAM_ID:
+        raise ValueError(
+            f"Installing to {DEST_APP} requires locked CASPER_TEAM_ID={LOCKED_INSTALL_TEAM_ID} "
+            f"(got '{args.team_id or 'empty'}')."
+        )
+
+
+def validate_signing_args(args: argparse.Namespace) -> None:
+    if args.build_only:
+        validate_build_only_signing(args)
+    else:
+        validate_install_signing(args)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
@@ -350,13 +456,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--team-id",
         default=os.environ.get("CASPER_TEAM_ID", ""),
-        help="Apple Developer Team ID for stable TCC code signing.",
+        help=f"Apple Developer Team ID for stable TCC signing (install requires {LOCKED_INSTALL_TEAM_ID}).",
     )
     parser.add_argument(
         "--allow-adhoc",
         action="store_true",
         default=os.environ.get("CASPER_ALLOW_ADHOC") == "1",
-        help="Allow ad-hoc signing when no team ID is provided.",
+        help="Allow ad-hoc signing (permitted only with --build-only).",
     )
     parser.add_argument(
         "--build-only",
@@ -373,12 +479,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    if not args.team_id and not args.allow_adhoc:
-        print(
-            "ERROR: set CASPER_TEAM_ID=<APPLE_TEAM_ID> (or pass --allow-adhoc / CASPER_ALLOW_ADHOC=1)",
-            file=sys.stderr,
-        )
+    try:
+        validate_signing_args(args)
+    except ValueError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 2
+
+    if not args.build_only:
+        ensure_not_running_inside_casper()
 
     repo_root = Path(__file__).resolve().parent.parent
     ensure_xcframework(repo_root, rebuild_core=args.rebuild_core)

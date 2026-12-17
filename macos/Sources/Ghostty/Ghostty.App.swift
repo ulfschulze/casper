@@ -810,10 +810,9 @@ extension Ghostty {
         ) -> Bool {
             let action = Ghostty.Action.OpenURL(c: v)
 
-            // OSC 8 targets are producer-controlled terminal output. Keep them
-            // out of the unrestricted generic opener so unsafe local files and
-            // deceptive targets cannot reach Launch Services directly.
-            if action.kind == .osc8 {
+            // OSC 8 and unknown terminal targets are producer-controlled output.
+            // Pass them raw so empty/relative strings are never coerced before validation.
+            if action.kind == .osc8 || action.kind == .unknown {
                 return openUntrustedURL(action.url)
             }
 
@@ -829,18 +828,6 @@ extension Ghostty {
                 // like ~/Documents/file.txt resolve correctly.
                 let expandedPath = NSString(string: action.url).standardizingPath
                 url = URL(filePath: expandedPath)
-            }
-
-            // Unknown URLs are as untrusted as OSC 8 but may be plain paths,
-            // which UntrustedURL rejects, so check the file URL built above.
-            // Values with unsafe characters are passed unchanged so they are
-            // rejected before percent-encoding hides them.
-            if action.kind == .unknown {
-                let hasScheme = URL(string: action.url)?.scheme != nil
-                let target = hasScheme || UntrustedURL.containsUnsafeCharacters(action.url)
-                    ? action.url
-                    : url.absoluteString
-                return openUntrustedURL(target)
             }
 
             switch action.kind {

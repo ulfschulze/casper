@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import SwiftUI
 
 enum CasperActionDispatcher {
@@ -17,7 +18,7 @@ enum CasperActionDispatcher {
             case .success(.copyText(let text)):
                 copyToClipboard(text)
             case .failure(let error):
-                presentInvalidActionAlert(message: error.message, rawURL: rawURL)
+                presentInvalidActionAlert(message: error.message, details: UntrustedURL(rawURL).displayString)
             }
         }
 
@@ -28,10 +29,29 @@ enum CasperActionDispatcher {
     private static func openRunWindow(command: String, workingDirectory: String?) {
         guard let appDelegate = NSApplication.shared.delegate as? AppDelegate else { return }
 
-        var config = Ghostty.SurfaceConfiguration()
-        if let resolvedDir = resolveExistingDirectory(workingDirectory) {
-            config.workingDirectory = resolvedDir
+        var resolvedWorkingDirectory: String?
+        if let workingDirectory {
+            guard let existingDir = resolveExistingDirectory(workingDirectory) else {
+                presentInvalidActionAlert(
+                    message: "The requested working directory does not exist or is not a directory.",
+                    details: UntrustedURL.escapeUnsafeCharacters(workingDirectory)
+                )
+                return
+            }
+            resolvedWorkingDirectory = existingDir
         }
+
+        let requiresPasteProtection = command.contains("\n") || command.contains("\t")
+        if requiresPasteProtection && !isClipboardPasteProtectionEnabled(appDelegate.ghostty.config) {
+            presentCommandFallbackAlert(
+                message: "Multiline command pre-fill requires clipboard-paste-protection to be enabled.",
+                command: command
+            )
+            return
+        }
+
+        var config = Ghostty.SurfaceConfiguration()
+        config.workingDirectory = resolvedWorkingDirectory
 
         let controller = TerminalController.newWindow(
             appDelegate.ghostty,
@@ -41,29 +61,71 @@ enum CasperActionDispatcher {
         guard let surfaceView = controller.surfaceTree.root?.leftmostLeaf() else { return }
 
         Task { @MainActor [weak surfaceView] in
-            await deliverPrefilledCommand(command, to: surfaceView)
+            await deliverPrefilledCommand(
+                command,
+                expectedWorkingDirectory: resolvedWorkingDirectory,
+                to: surfaceView
+            )
         }
+    }
+
+    @MainActor
+    private static func waitForShellPwd(on surfaceView: Ghostty.SurfaceView?) async -> String? {
+        // Wait for shell integration (OSC 7 pwd) rather than title, since Ghostty assigns a
+        // fallback emoji title after 500 ms before the shell is ready.
+        let deadline = Date().addingTimeInterval(2.5)
+        while Date() < deadline {
+            guard let surfaceView else { return nil }
+            if let pwd = surfaceView.pwd, !pwd.isEmpty {
+                return pwd
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        return nil
     }
 
     @MainActor
     private static func deliverPrefilledCommand(
         _ command: String,
+        expectedWorkingDirectory: String?,
         to surfaceView: Ghostty.SurfaceView?
     ) async {
-        // Wait for shell integration (OSC 7 pwd or title) so zle enables bracketed paste
-        // before sending multi-line commands, with a bounded fallback timeout.
-        let deadline = Date().addingTimeInterval(1.5)
-        while Date() < deadline {
-            guard let surfaceView, surfaceView.window != nil else { return }
-            if surfaceView.pwd != nil || !surfaceView.title.isEmpty {
-                break
-            }
-            try? await Task.sleep(for: .milliseconds(25))
+        let observedPwd = await waitForShellPwd(on: surfaceView)
+        guard let surfaceView, surfaceView.window != nil else { return }
+
+        guard let observedPwd else {
+            presentCommandFallbackAlert(
+                message: "The new shell did not report readiness in time, so Casper did not inject the command.",
+                command: command
+            )
+            return
         }
 
+        if let expectedWorkingDirectory {
+            let actualCanonical = UntrustedURL.canonicalFilesystemPath(for: observedPwd)
+            let expectedCanonical = UntrustedURL.canonicalFilesystemPath(for: expectedWorkingDirectory)
+            guard actualCanonical == expectedCanonical else {
+                presentCommandFallbackAlert(
+                    message: "The new window opened in \(actualCanonical) instead of \(expectedCanonical), so Casper did not inject the command.",
+                    command: command
+                )
+                return
+            }
+        }
+
+        // Brief settle after OSC 7 so zle finishes enabling bracketed paste; pasteText then
+        // enforces Ghostty's core bracketed-paste check atomically under the terminal mutex.
         try? await Task.sleep(for: .milliseconds(150))
-        guard let surfaceView, surfaceView.window != nil else { return }
-        surfaceView.surfaceModel?.sendText(command)
+        guard surfaceView.window != nil else { return }
+        surfaceView.surfaceModel?.pasteText(command)
+    }
+
+    private static func isClipboardPasteProtectionEnabled(_ config: Ghostty.Config) -> Bool {
+        guard let cfg = config.config else { return true }
+        var enabled = true
+        let key = "clipboard-paste-protection"
+        _ = ghostty_config_get(cfg, &enabled, key, UInt(key.utf8.count))
+        return enabled
     }
 
     @MainActor
@@ -75,27 +137,51 @@ enum CasperActionDispatcher {
     }
 
     @MainActor
-    private static func presentInvalidActionAlert(message: String, rawURL: String) {
+    private static func presentInvalidActionAlert(message: String, details: String) {
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Invalid Casper Action Link"
-        alert.informativeText = "\(message)\n\n\(UntrustedURL(rawURL).displayString)"
+        alert.informativeText = "\(message)\n\n\(details)"
         alert.addButton(withTitle: "OK")
-        if let window = NSApp.keyWindow {
-            alert.beginSheetModal(for: window, completionHandler: nil)
-        } else {
-            _ = alert.runModal()
+        presentAlert(alert) { _ in }
+    }
+
+    @MainActor
+    private static func presentCommandFallbackAlert(message: String, command: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Command Not Pre-Filled"
+        alert.informativeText = "\(message)\n\n\(command)"
+        alert.addButton(withTitle: "Copy Command")
+        alert.addButton(withTitle: "Close")
+        presentAlert(alert) { response in
+            if response == .alertFirstButtonReturn {
+                copyToClipboard(command)
+            }
         }
     }
 
-    private static func resolveExistingDirectory(_ rawPath: String?) -> String? {
-        guard let rawPath, !rawPath.isEmpty else { return nil }
+    @MainActor
+    private static func presentAlert(
+        _ alert: NSAlert,
+        completion: @escaping (NSApplication.ModalResponse) -> Void
+    ) {
+        if let window = NSApp.keyWindow {
+            alert.beginSheetModal(for: window, completionHandler: completion)
+        } else {
+            completion(alert.runModal())
+        }
+    }
+
+    private static func resolveExistingDirectory(_ rawPath: String) -> String? {
+        guard rawPath.hasPrefix("/") || rawPath.hasPrefix("~/") else { return nil }
         let expanded = (rawPath as NSString).expandingTildeInPath
+        let canonical = UntrustedURL.canonicalFilesystemPath(for: expanded)
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
+        guard FileManager.default.fileExists(atPath: canonical, isDirectory: &isDir), isDir.boolValue else {
             return nil
         }
-        return expanded
+        return canonical
     }
 }
 

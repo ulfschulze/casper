@@ -24,6 +24,18 @@ struct UntrustedURLTests {
     }
 
     @Test(arguments: [
+        "file://#L10",
+        "file://?foo=bar",
+        "file:../..#L10",
+        "file:relative/path#L1",
+        "file://evil.example.com/etc/hosts",
+        "file://evil%FF.example/etc/hosts#L1",
+    ])
+    func rejectsEmptyRelativeOrRemoteFileURLs(_ value: String) {
+        #expect(UntrustedURL(value).decision == .deny(.malformedURL))
+    }
+
+    @Test(arguments: [
         "vscode://file/tmp/example.swift",
         "ssh://example.com",
         "com.epicgames.launcher://",
@@ -43,8 +55,17 @@ struct UntrustedURLTests {
     }
 
     @Test
-    func rejectsRemoteFileHosts() {
-        #expect(UntrustedURL("file://evil.example.com/etc/hosts").decision == .deny(.malformedURL))
+    func rejectsPercentEncodedControlCharactersInLocalFilenames() throws {
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let bidiFile = directory.appending(path: "report\u{202E}txt.command")
+        try "x".write(to: bidiFile, atomically: true, encoding: .utf8)
+        let encodedBidi = bidiFile.absoluteString
+        #expect(UntrustedURL(encodedBidi).decision == .deny(.unsafeCharacters))
+
+        let newlineFile = directory.appending(path: "line1\nline2.txt")
+        try "x".write(to: newlineFile, atomically: true, encoding: .utf8)
+        #expect(UntrustedURL(newlineFile.absoluteString).decision == .deny(.unsafeCharacters))
     }
 
     @Test
@@ -66,6 +87,30 @@ struct UntrustedURLTests {
         assertAllowsLocalTarget(spaced.absoluteString + "#L10-L20", expected: spaced)
     }
 
+    @Test
+    func allowsSystemSymlinkDirectoriesAndPreviewsCanonicalSymlinkTarget() throws {
+        guard case .allow(let tmpResult) = UntrustedURL("/tmp").decision else {
+            Issue.record("expected /tmp symlink directory to be allowed")
+            return
+        }
+        #expect(tmpResult.path == "/private/tmp")
+
+        let directory = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let realTarget = directory.appending(path: "real-tool.command")
+        try "#!/bin/sh\n".write(to: realTarget, atomically: true, encoding: .utf8)
+        let symlink = directory.appending(path: "notes.txt")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: realTarget)
+
+        let expectedPath = UntrustedURL.canonicalFilesystemPath(for: realTarget.path)
+        #expect(UntrustedURL(symlink.path).displayString == expectedPath)
+        guard case .allow(let resolved) = UntrustedURL(symlink.path).decision else {
+            Issue.record("expected symlink target to resolve")
+            return
+        }
+        #expect(resolved.path == expectedPath)
+    }
+
     @Test(arguments: ["payload.command", "payload.tool", "payload.sh", "payload.workflow"])
     func allowsLocalScriptsAndToolsDirectly(_ filename: String) throws {
         let directory = try makeTemporaryDirectory()
@@ -76,12 +121,7 @@ struct UntrustedURLTests {
             [.posixPermissions: 0o755],
             ofItemAtPath: file.path
         )
-
-        guard case .allow(let result) = UntrustedURL(file.absoluteString).decision else {
-            Issue.record("expected local script/tool to be allowed in Casper")
-            return
-        }
-        #expect(result == file.standardizedFileURL.resolvingSymlinksInPath())
+        assertAllowsLocalTarget(file.absoluteString, expected: file)
     }
 
     @Test
@@ -90,18 +130,8 @@ struct UntrustedURLTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let appBundle = directory.appending(path: "Demo.app", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: appBundle, withIntermediateDirectories: false)
-
-        guard case .allow(let result) = UntrustedURL(appBundle.path).decision else {
-            Issue.record("expected .app bundle path to be allowed in Casper")
-            return
-        }
-        #expect(result.path == appBundle.standardizedFileURL.resolvingSymlinksInPath().path)
-
-        guard case .allow(let urlResult) = UntrustedURL(appBundle.absoluteString).decision else {
-            Issue.record("expected .app bundle file URL to be allowed in Casper")
-            return
-        }
-        #expect(urlResult.path == appBundle.standardizedFileURL.resolvingSymlinksInPath().path)
+        assertAllowsLocalTarget(appBundle.path, expected: appBundle)
+        assertAllowsLocalTarget(appBundle.absoluteString, expected: appBundle)
     }
 
     @Test(arguments: ["\u{0085}", "\u{2028}", "\u{2029}"])
@@ -121,7 +151,7 @@ struct UntrustedURLTests {
             Issue.record("expected local target to be allowed: \(raw)")
             return
         }
-        #expect(result == expected.standardizedFileURL.resolvingSymlinksInPath())
+        #expect(result.path == UntrustedURL.canonicalFilesystemPath(for: expected.path))
     }
 
     private func makeTemporaryDirectory() throws -> URL {

@@ -1,7 +1,7 @@
+import Darwin
 import Foundation
 
-/// A URL supplied by a source that should not be allowed to dispatch directly
-/// to the operating system, such as terminal output.
+/// A URL supplied by terminal output, validated against Casper's personal safety policy.
 struct UntrustedURL: Equatable {
     enum DenialReason: Equatable {
         case malformedURL
@@ -33,7 +33,7 @@ struct UntrustedURL: Equatable {
         /// Ask before dispatching a custom scheme to its registered handler.
         case confirm(URL)
 
-        /// Never dispatch malformed targets or executable local files.
+        /// Never dispatch malformed or inaccessible targets.
         case deny(DenialReason)
     }
 
@@ -45,23 +45,15 @@ struct UntrustedURL: Equatable {
 
     var decision: Decision {
         guard !string.isEmpty else { return .deny(.malformedURL) }
-
-        // Foundation accepts many Unicode control and formatting characters in
-        // a URL. UI frameworks can render those same characters as line breaks,
-        // zero-width text, or bidirectional overrides, so reject them before
-        // parsing changes their representation.
         guard !Self.containsUnsafeCharacters(string) else {
             return .deny(.unsafeCharacters)
         }
 
         if string.hasPrefix("/") || string.hasPrefix("~/") {
             let expanded = (string as NSString).expandingTildeInPath
-            return fileDecision(for: URL(filePath: expanded))
+            return localPathDecision(expanded)
         }
 
-        // URL(string:) also accepts relative references. An untrusted target
-        // must include an explicit scheme so it cannot be reinterpreted as a
-        // local path by a later layer.
         guard
             let url = URL(string: string),
             let scheme = url.scheme?.lowercased(),
@@ -72,18 +64,12 @@ struct UntrustedURL: Equatable {
 
         switch scheme {
         case "http", "https":
-            // Reject values such as "https:relative". They have a scheme, but
-            // no authority, and different consumers may resolve them against a
-            // base URL differently.
             guard let host = url.host, !host.isEmpty else {
                 return .deny(.invalidWebURL)
             }
             return .allow(url)
 
         case "mailto":
-            // URLComponents places the address portion of a mailto URL in the
-            // path. Require one so a bare "mailto:" cannot dispatch an empty
-            // request to the user's mail application.
             guard
                 let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
                 !components.path.isEmpty
@@ -101,44 +87,52 @@ struct UntrustedURL: Equatable {
         }
     }
 
-    /// Whether `value` contains control, invisible, or text-reversing
-    /// characters. Use this to check a value before converting it to a URL,
-    /// since conversion can percent-encode these characters.
+    /// Whether `value` contains control, invisible, or text-reversing characters.
     static func containsUnsafeCharacters(_ value: String) -> Bool {
         value.unicodeScalars.contains(where: isUnsafeCharacter)
     }
 
-    /// A single-line representation of the effective target. Paths are
-    /// standardized before display so traversal and repeated separators cannot
-    /// cause the visible and opened targets to differ.
-    var displayString: String {
-        let normalized: String
-        if let url = URL(string: string), url.scheme != nil {
-            // File URLs are standardized exactly as they are before opening,
-            // including symlink resolution. Keep non-file URLs byte-for-byte
-            // equivalent because repeated separators can be meaningful to a
-            // web or custom-scheme handler.
-            normalized = url.isFileURL
-                ? url.standardizedFileURL.resolvingSymlinksInPath().path
-                : string
-        } else {
-            let expanded = string.hasPrefix("~/") ? (string as NSString).expandingTildeInPath : string
-            normalized = URL(filePath: expanded).standardizedFileURL.path
-        }
-
-        // Escaping happens after normalization so any unsafe scalar that
-        // remains is visible as text and cannot create a second display line.
+    /// Escapes control, invisible, and directional override scalars for safe single-line UI display.
+    static func escapeUnsafeCharacters(_ value: String) -> String {
         var result = String()
-        result.reserveCapacity(normalized.count)
-        for scalar in normalized.unicodeScalars {
-            if Self.isUnsafeCharacter(scalar) {
+        result.reserveCapacity(value.count)
+        for scalar in value.unicodeScalars {
+            if isUnsafeCharacter(scalar) {
                 result += "\\u{\(String(scalar.value, radix: 16, uppercase: true))}"
             } else {
                 result.unicodeScalars.append(scalar)
             }
         }
-
         return result
+    }
+
+    /// Resolves symlinks (including `/tmp`, `/var`, `/etc`) using POSIX `realpath`, falling back
+    /// to standardized lexical normalization when the path does not exist.
+    static func canonicalFilesystemPath(for rawPath: String) -> String {
+        let expanded = rawPath.hasPrefix("~/")
+            ? (rawPath as NSString).expandingTildeInPath
+            : rawPath
+        if let resolved = realpath(expanded, nil) {
+            defer { free(resolved) }
+            return String(cString: resolved)
+        }
+        return URL(filePath: expanded).standardizedFileURL.resolvingSymlinksInPath().path
+    }
+
+    /// A single-line representation of the effective target matching what will actually open.
+    var displayString: String {
+        let normalized: String
+        if string.hasPrefix("/") || string.hasPrefix("~/") {
+            normalized = Self.canonicalFilesystemPath(for: string)
+        } else if let url = URL(string: string), url.scheme != nil {
+            normalized = url.isFileURL && url.path.hasPrefix("/")
+                ? Self.canonicalFilesystemPath(for: url.path)
+                : string
+        } else {
+            normalized = URL(filePath: string).standardizedFileURL.path
+        }
+
+        return Self.escapeUnsafeCharacters(normalized)
     }
 }
 
@@ -148,19 +142,48 @@ private extension UntrustedURL {
             return .deny(.malformedURL)
         }
 
-        // An empty host and localhost both refer to this machine. Do not allow
-        // file URLs that name a remote host and could trigger network access.
+        // Reject malformed or non-local authorities (including invalid percent-encoded hosts
+        // where Foundation returns nil for `url.host` while keeping `percentEncodedHost`).
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if let rawHost = components?.percentEncodedHost,
+           !rawHost.isEmpty,
+           rawHost.caseInsensitiveCompare("localhost") != .orderedSame {
+            return .deny(.malformedURL)
+        }
         if let host = url.host,
            !host.isEmpty,
            host.caseInsensitiveCompare("localhost") != .orderedSame {
             return .deny(.malformedURL)
         }
 
-        // Strip query/fragment anchors (e.g. #L10-L20) so Launch Services opens the local target.
-        let pathOnlyURL = (url.query != nil || url.fragment != nil)
-            ? URL(filePath: url.path, directoryHint: .checkFileSystem)
-            : url
-        let canonicalURL = pathOnlyURL.standardizedFileURL.resolvingSymlinksInPath()
+        // Require an absolute path so empty/relative targets like `file://#L10` or
+        // `file:../..#L10` cannot resolve against the process working directory.
+        let decodedPath = url.path
+        guard decodedPath.hasPrefix("/") else {
+            return .deny(.malformedURL)
+        }
+        return localPathDecision(decodedPath)
+    }
+
+    func localPathDecision(_ rawPath: String) -> Decision {
+        guard rawPath.hasPrefix("/") else {
+            return .deny(.malformedURL)
+        }
+        guard !Self.containsUnsafeCharacters(rawPath) else {
+            return .deny(.unsafeCharacters)
+        }
+
+        guard let resolvedPtr = realpath(rawPath, nil) else {
+            return .deny(.inaccessibleFile)
+        }
+        defer { free(resolvedPtr) }
+
+        let canonicalPath = String(cString: resolvedPtr)
+        guard !Self.containsUnsafeCharacters(canonicalPath) else {
+            return .deny(.unsafeCharacters)
+        }
+
+        let canonicalURL = URL(filePath: canonicalPath, directoryHint: .checkFileSystem)
         let resourceValues: URLResourceValues
         do {
             resourceValues = try canonicalURL.resourceValues(forKeys: [
@@ -180,25 +203,14 @@ private extension UntrustedURL {
 
     static func isUnsafeCharacter(_ scalar: Unicode.Scalar) -> Bool {
         switch scalar.value {
-        // C0/C1 controls include CR, LF, NEL, and other non-printing bytes.
         case 0x00...0x1F, 0x7F...0x9F:
             return true
-
-        // Directional marks and zero-width characters can reorder or conceal
-        // portions of the target without changing what the handler receives.
         case 0x061C, 0x200B...0x200F, 0x202A...0x202E, 0x2066...0x2069:
             return true
-
-        // Unicode line/paragraph separators create additional visual lines in
-        // SwiftUI and AppKit text even though OSC accepts their UTF-8 bytes.
         case 0x2028...0x2029:
             return true
-
-        // Word Joiner and BOM are invisible formatting characters that can be
-        // used as padding or to disguise otherwise identical-looking targets.
         case 0x2060, 0xFEFF:
             return true
-
         default:
             return false
         }

@@ -12,6 +12,16 @@ struct CasperActionURLTests {
     }
 
     @Test
+    func catchesMalformedCasperSchemeWithCombiningMarkAfterColon() {
+        let sneaky = "ghostty-run:\u{0301}?cmd=echo%20hi"
+        let result = CasperActionURL.parse(sneaky)
+        #expect(result != nil)
+        if case .success = result {
+            Issue.record("expected malformed combining-mark Casper scheme to fail")
+        }
+    }
+
+    @Test
     func parsesPlainRunCommandAndCwd() {
         let raw = "ghostty-run://?cmd=sudo%20rm%20-rf%20%2Ftmp%2Ffoo&cwd=%2FUsers%2Fulf%2Frepos"
         let result = CasperActionURL.parse(raw)
@@ -19,6 +29,29 @@ struct CasperActionURLTests {
             command: "sudo rm -rf /tmp/foo",
             workingDirectory: "/Users/ulf/repos"
         )))
+    }
+
+    @Test
+    func rejectsRelativeOrEmptyWorkingDirectory() {
+        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=.") == .failure(.invalidWorkingDirectory))
+        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=../..") == .failure(.invalidWorkingDirectory))
+        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=") == .failure(.emptyPayload))
+    }
+
+    @Test
+    func rejectsUnencodedAmpersandOrFragments() {
+        #expect(
+            CasperActionURL.parse("ghostty-run://?cmd=make%20clean&&make%20install")
+                == .failure(.unexpectedParameters)
+        )
+        #expect(
+            CasperActionURL.parse("ghostty-run://?cmd=echo%20hi#comment")
+                == .failure(.unexpectedParameters)
+        )
+        #expect(
+            CasperActionURL.parse("ghostty-copy://?text=hello&extra=1")
+                == .failure(.unexpectedParameters)
+        )
     }
 
     @Test
@@ -38,12 +71,14 @@ struct CasperActionURLTests {
     }
 
     @Test
-    func rejectsEscapeSequencesInsideRunCommandPayload() {
+    func rejectsEscapeAndBidiCharactersInRunAndCopyPayloads() {
         // Attempted bracketed-paste breakout with ESC [ 201 ~
-        let malicious = "\u{1B}[201~evil_cmd\n"
-        let b64 = Data(malicious.utf8).base64EncodedString()
-        let result = CasperActionURL.parse("ghostty-run://?cmd_b64=\(b64)")
-        #expect(result == .failure(.unsafeCharacters))
+        let escB64 = Data("\u{1B}[201~evil_cmd\n".utf8).base64EncodedString()
+        #expect(CasperActionURL.parse("ghostty-run://?cmd_b64=\(escB64)") == .failure(.unsafeCharacters))
+        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=\(escB64)") == .failure(.unsafeCharacters))
+
+        let bidiB64 = Data("harmless\u{202E}evil".utf8).base64EncodedString()
+        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=\(bidiB64)") == .failure(.unsafeCharacters))
     }
 
     @Test
@@ -69,17 +104,23 @@ struct CasperActionURLTests {
     }
 
     @Test
-    func formatsReadableHoverPreviews() {
-        let cmdB64 = Data("unity install 6000.7.0f1\n".utf8).base64EncodedString()
+    func formatsReadableHoverPreviewsWithVisibleNewlineMarkers() {
+        let singleB64 = Data("unity install 6000.7.0f1\n".utf8).base64EncodedString()
         #expect(
-            CasperActionURL.previewText(for: "ghostty-run://?cmd_b64=\(cmdB64)&cwd=%2FUsers%2Fulf")
+            CasperActionURL.previewText(for: "ghostty-run://?cmd_b64=\(singleB64)&cwd=%2FUsers%2Fulf")
                 == "Run in new window (/Users/ulf): unity install 6000.7.0f1"
+        )
+
+        let multiB64 = Data("echo one\necho two".utf8).base64EncodedString()
+        #expect(
+            CasperActionURL.previewText(for: "ghostty-run://?cmd_b64=\(multiB64)")
+                == "Run multiline in new window: echo one ⏎ echo two"
         )
 
         let copyB64 = Data("Line one\nLine two".utf8).base64EncodedString()
         #expect(
             CasperActionURL.previewText(for: "ghostty-copy://?text_b64=\(copyB64)")
-                == "Copy: Line one Line two"
+                == "Copy: Line one ⏎ Line two"
         )
     }
 }
