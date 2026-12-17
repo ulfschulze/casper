@@ -86,6 +86,59 @@ struct CasperPaneStateTests {
     }
 
     @Test
+    func resolvesCommandFinishedClearingStaleErrorOnZeroExit() {
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: .error,
+                exitCode: 0,
+                durationSeconds: 5.0
+            ) == .done
+        )
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: .error,
+                exitCode: 0,
+                durationSeconds: 0.4
+            ) == nil
+        )
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: .error,
+                exitCode: -1,
+                durationSeconds: 5.0
+            ) == .error
+        )
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: .error,
+                exitCode: 1,
+                durationSeconds: 0.4
+            ) == .error
+        )
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: .needsInput,
+                exitCode: 0,
+                durationSeconds: 5.0
+            ) == .needsInput
+        )
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: .done,
+                exitCode: 1,
+                durationSeconds: 4.0
+            ) == .error
+        )
+        #expect(
+            CasperAttentionClassifier.resolvedCommandFinished(
+                current: nil,
+                exitCode: 0,
+                durationSeconds: 0.4
+            ) == nil
+        )
+    }
+
+    @Test
     func abbreviatesPathRespectingHomeComponentBoundary() {
         #expect(CasperPaneTitle.abbreviatedPath("/Users/ulf", homeDirectory: "/Users/ulf") == "~")
         #expect(CasperPaneTitle.abbreviatedPath("/Users/ulf/", homeDirectory: "/Users/ulf") == "~")

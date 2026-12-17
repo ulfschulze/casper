@@ -29,13 +29,17 @@ enum CasperAttentionCoordinator {
     ) {
         let seconds = Double(duration.components.seconds)
             + Double(duration.components.attoseconds) / 1e18
-        guard let kind = CasperAttentionClassifier.classifyCommandFinished(
-            exitCode: exitCode,
-            durationSeconds: seconds
-        ) else {
-            return
+        DispatchQueue.main.async { [weak surfaceView] in
+            guard let surfaceView, !isActivelyFocused(surfaceView) else { return }
+            let next = CasperAttentionClassifier.resolvedCommandFinished(
+                current: surfaceView.casperAttention,
+                exitCode: exitCode,
+                durationSeconds: seconds
+            )
+            if surfaceView.casperAttention != next {
+                surfaceView.casperAttention = next
+            }
         }
-        record(kind, on: surfaceView)
     }
 
     private static func record(_ kind: CasperAttentionKind, on surfaceView: Ghostty.SurfaceView) {

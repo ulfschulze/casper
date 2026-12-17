@@ -166,6 +166,26 @@ enum CasperAttentionClassifier {
         return exitCode > 0 ? .error : .done
     }
 
+    static func resolvedCommandFinished(
+        current: CasperAttentionKind?,
+        exitCode: Int,
+        durationSeconds: Double
+    ) -> CasperAttentionKind? {
+        if let incoming = classifyCommandFinished(
+            exitCode: exitCode,
+            durationSeconds: durationSeconds
+        ) {
+            if current == .error && exitCode == 0 {
+                return .done
+            }
+            return merged(current: current, incoming: incoming)
+        }
+        if current == .error && exitCode == 0 {
+            return nil
+        }
+        return current
+    }
+
     static func merged(current: CasperAttentionKind?, incoming: CasperAttentionKind) -> CasperAttentionKind {
         guard let current else { return incoming }
         return incoming.priority >= current.priority ? incoming : current
