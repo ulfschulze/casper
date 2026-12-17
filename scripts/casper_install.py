@@ -293,8 +293,12 @@ def sign_and_verify_bundle(app_path: Path, spec: SigningSpec) -> None:
 
 
 def is_casper_running() -> bool:
+    script = (
+        'ObjC.import("AppKit"); '
+        f'$.NSRunningApplication.runningApplicationsWithBundleIdentifier("{BUNDLE_ID}").count'
+    )
     proc = subprocess.run(
-        ["osascript", "-e", f'application id "{BUNDLE_ID}" is running'],
+        ["osascript", "-l", "JavaScript", "-e", script],
         text=True,
         capture_output=True,
     )
@@ -302,12 +306,10 @@ def is_casper_running() -> bool:
         raise RuntimeError(
             f"Unable to query whether Casper is running (rc={proc.returncode}): {proc.stderr.strip()}"
         )
-    answer = proc.stdout.strip().lower()
-    if answer == "true":
-        return True
-    if answer == "false":
-        return False
-    raise RuntimeError(f"Unexpected running-state response for Casper: '{answer}'")
+    raw_count = proc.stdout.strip()
+    if not raw_count.isdigit():
+        raise RuntimeError(f"Unexpected running-state response for Casper: '{raw_count}'")
+    return int(raw_count) > 0
 
 
 def quit_running_casper(*, timeout_seconds: float = 8.0) -> None:

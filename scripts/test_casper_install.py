@@ -49,6 +49,19 @@ class CasperInstallTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 casper_install.is_casper_running()
 
+        bad = subprocess.CompletedProcess(["osascript"], 0, stdout="nan", stderr="")
+        with mock.patch.object(casper_install.subprocess, "run", return_value=bad):
+            with self.assertRaises(RuntimeError):
+                casper_install.is_casper_running()
+
+        zero = subprocess.CompletedProcess(["osascript"], 0, stdout="0\n", stderr="")
+        with mock.patch.object(casper_install.subprocess, "run", return_value=zero):
+            self.assertFalse(casper_install.is_casper_running())
+
+        one = subprocess.CompletedProcess(["osascript"], 0, stdout="1\n", stderr="")
+        with mock.patch.object(casper_install.subprocess, "run", return_value=one):
+            self.assertTrue(casper_install.is_casper_running())
+
     def test_failed_destination_verification_restores_old_bundle(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
