@@ -7,7 +7,7 @@ struct CasperHoverPresentationTests {
     @Test
     func classifiesActionURLsInDispatchOrder() {
         let runSingle = CasperHoverPresentation.resolve(
-            url: "ghostty-run://?cmd=git%20status&cwd=~%2Frepos%2Fcasper",
+            url: "casper-run://?cmd=git%20status&cwd=~%2Frepos%2Fcasper",
             isQuickLookActive: true
         )
         #expect(runSingle.kind == .runCommand(isMultiline: false))
@@ -16,7 +16,7 @@ struct CasperHoverPresentationTests {
         #expect(runSingle.shortcut == "⌘ Click")
 
         let runMulti = CasperHoverPresentation.resolve(
-            url: "ghostty-run://?cmd=echo%20one%0Aecho%20two",
+            url: "casper-run://?cmd=echo%20one%0Aecho%20two",
             isQuickLookActive: false,
             mouseCaptured: true
         )
@@ -26,7 +26,7 @@ struct CasperHoverPresentationTests {
         #expect(runMulti.shortcut == "⇧\u{2009}⌘ Click")
 
         let copy = CasperHoverPresentation.resolve(
-            url: "ghostty-copy://?text=swift%20test",
+            url: "casper-copy://?text=swift%20test",
             isQuickLookActive: false
         )
         #expect(copy.kind == .copyText)
@@ -34,8 +34,14 @@ struct CasperHoverPresentationTests {
         #expect(copy.detail == "swift test")
         #expect(copy.shortcut == "⌘ Click")
 
+        let legacyRun = CasperHoverPresentation.resolve(
+            url: "ghostty-run://?cmd=pwd",
+            isQuickLookActive: false
+        )
+        #expect(legacyRun.kind == .runCommand(isMultiline: false))
+
         let invalid = CasperHoverPresentation.resolve(
-            url: "ghostty-run://?cmd=echo&extra=1",
+            url: "casper-run://?cmd=echo&extra=1",
             isQuickLookActive: false
         )
         #expect(invalid.kind == .invalidAction)

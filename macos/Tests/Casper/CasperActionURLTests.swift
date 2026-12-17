@@ -13,17 +13,22 @@ struct CasperActionURLTests {
 
     @Test
     func catchesMalformedCasperSchemeWithCombiningMarkAfterColon() {
-        let sneaky = "ghostty-run:\u{0301}?cmd=echo%20hi"
-        let result = CasperActionURL.parse(sneaky)
-        #expect(result != nil)
-        if case .success = result {
-            Issue.record("expected malformed combining-mark Casper scheme to fail")
+        for sneaky in [
+            "casper-run:\u{0301}?cmd=echo%20hi",
+            "casper-copy:\u{0301}?text=hi",
+            "ghostty-run:\u{0301}?cmd=echo%20hi",
+        ] {
+            let result = CasperActionURL.parse(sneaky)
+            #expect(result != nil)
+            if case .success = result {
+                Issue.record("expected malformed combining-mark Casper scheme to fail: \(sneaky)")
+            }
         }
     }
 
     @Test
     func parsesPlainRunCommandAndCwd() {
-        let raw = "ghostty-run://?cmd=sudo%20rm%20-rf%20%2Ftmp%2Ffoo&cwd=%2FUsers%2Fulf%2Frepos"
+        let raw = "casper-run://?cmd=sudo%20rm%20-rf%20%2Ftmp%2Ffoo&cwd=%2FUsers%2Fulf%2Frepos"
         let result = CasperActionURL.parse(raw)
         #expect(result == .success(.runCommand(
             command: "sudo rm -rf /tmp/foo",
@@ -32,26 +37,38 @@ struct CasperActionURLTests {
     }
 
     @Test
+    func acceptsLegacyGhosttyActionSchemesAsAliases() {
+        #expect(
+            CasperActionURL.parse("ghostty-run://?cmd=pwd&cwd=%2Ftmp")
+                == .success(.runCommand(command: "pwd", workingDirectory: "/tmp"))
+        )
+        #expect(
+            CasperActionURL.parse("ghostty-copy://?text=hello")
+                == .success(.copyText("hello"))
+        )
+    }
+
+    @Test
     func rejectsRelativeOrEmptyWorkingDirectory() {
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=.") == .failure(.invalidWorkingDirectory))
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=../..") == .failure(.invalidWorkingDirectory))
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=") == .failure(.emptyPayload))
+        #expect(CasperActionURL.parse("casper-run://?cmd=ls&cwd=.") == .failure(.invalidWorkingDirectory))
+        #expect(CasperActionURL.parse("casper-run://?cmd=ls&cwd=../..") == .failure(.invalidWorkingDirectory))
+        #expect(CasperActionURL.parse("casper-run://?cmd=ls&cwd=") == .failure(.emptyPayload))
         let padded = Data("/tmp/work ".utf8).base64EncodedString()
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls&cwd_b64=\(padded)") == .failure(.invalidWorkingDirectory))
+        #expect(CasperActionURL.parse("casper-run://?cmd=ls&cwd_b64=\(padded)") == .failure(.invalidWorkingDirectory))
     }
 
     @Test
     func rejectsUnencodedAmpersandOrFragments() {
         #expect(
-            CasperActionURL.parse("ghostty-run://?cmd=make%20clean&&make%20install")
+            CasperActionURL.parse("casper-run://?cmd=make%20clean&&make%20install")
                 == .failure(.unexpectedParameters)
         )
         #expect(
-            CasperActionURL.parse("ghostty-run://?cmd=echo%20hi#comment")
+            CasperActionURL.parse("casper-run://?cmd=echo%20hi#comment")
                 == .failure(.unexpectedParameters)
         )
         #expect(
-            CasperActionURL.parse("ghostty-copy://?text=hello&extra=1")
+            CasperActionURL.parse("casper-copy://?text=hello&extra=1")
                 == .failure(.unexpectedParameters)
         )
     }
@@ -65,7 +82,7 @@ struct CasperActionURLTests {
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
 
-        let result = CasperActionURL.parse("ghostty-run://?cmd_b64=\(b64)")
+        let result = CasperActionURL.parse("casper-run://?cmd_b64=\(b64)")
         #expect(result == .success(.runCommand(
             command: "sudo rm -rf /Library/Example\nbrew cleanup",
             workingDirectory: nil
@@ -76,58 +93,58 @@ struct CasperActionURLTests {
     func rejectsEscapeAndBidiCharactersInRunAndCopyPayloads() {
         // Attempted bracketed-paste breakout with ESC [ 201 ~
         let escB64 = Data("\u{1B}[201~evil_cmd\n".utf8).base64EncodedString()
-        #expect(CasperActionURL.parse("ghostty-run://?cmd_b64=\(escB64)") == .failure(.unsafeCharacters))
-        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=\(escB64)") == .failure(.unsafeCharacters))
+        #expect(CasperActionURL.parse("casper-run://?cmd_b64=\(escB64)") == .failure(.unsafeCharacters))
+        #expect(CasperActionURL.parse("casper-copy://?text_b64=\(escB64)") == .failure(.unsafeCharacters))
 
         let bidiB64 = Data("harmless\u{202E}evil".utf8).base64EncodedString()
-        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=\(bidiB64)") == .failure(.unsafeCharacters))
+        #expect(CasperActionURL.parse("casper-copy://?text_b64=\(bidiB64)") == .failure(.unsafeCharacters))
     }
 
     @Test
     func rejectsEmptyOrMissingRunPayload() {
-        #expect(CasperActionURL.parse("ghostty-run://") == .failure(.missingPayload))
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=") == .failure(.emptyPayload))
+        #expect(CasperActionURL.parse("casper-run://") == .failure(.missingPayload))
+        #expect(CasperActionURL.parse("casper-run://?cmd=") == .failure(.emptyPayload))
         let onlyNewlines = Data("\n\n  \n".utf8).base64EncodedString()
-        #expect(CasperActionURL.parse("ghostty-run://?cmd_b64=\(onlyNewlines)") == .failure(.emptyPayload))
+        #expect(CasperActionURL.parse("casper-run://?cmd_b64=\(onlyNewlines)") == .failure(.emptyPayload))
     }
 
     @Test
     func parsesCopyTextBase64WithUnicodeAndNewlines() {
         let draft = "Thank you very much! €80 sent.\n\nSee you tomorrow,\nUlf"
         let b64 = Data(draft.utf8).base64EncodedString()
-        let result = CasperActionURL.parse("ghostty-copy://?text_b64=\(b64)")
+        let result = CasperActionURL.parse("casper-copy://?text_b64=\(b64)")
         #expect(result == .success(.copyText(draft)))
     }
 
     @Test
     func rejectsInvalidBase64AndPartiallyEncodedURLs() {
-        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=%%%notbase64") == .failure(.invalidURL))
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=echo%20\"a\"|wc") == .failure(.invalidURL))
-        #expect(CasperActionURL.parse("ghostty-run://?cmd=ls#%FF") == .failure(.unexpectedParameters))
-        #expect(CasperActionURL.parse("ghostty-run://%FF?cmd=pwd") == .failure(.invalidURL))
-        #expect(CasperActionURL.parse("ghostty-run://user@?cmd=pwd") == .failure(.invalidURL))
-        #expect(CasperActionURL.parse("ghostty-run://:80?cmd=pwd") == .failure(.invalidURL))
-        #expect(CasperActionURL.parse("ghostty-copy://?text_b64=not!base64") == .failure(.invalidBase64))
-        #expect(CasperActionURL.parse("ghostty-run://?cmd_b64=a") == .failure(.invalidBase64))
+        #expect(CasperActionURL.parse("casper-copy://?text_b64=%%%notbase64") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("casper-run://?cmd=echo%20\"a\"|wc") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("casper-run://?cmd=ls#%FF") == .failure(.unexpectedParameters))
+        #expect(CasperActionURL.parse("casper-run://%FF?cmd=pwd") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("casper-run://user@?cmd=pwd") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("casper-run://:80?cmd=pwd") == .failure(.invalidURL))
+        #expect(CasperActionURL.parse("casper-copy://?text_b64=not!base64") == .failure(.invalidBase64))
+        #expect(CasperActionURL.parse("casper-run://?cmd_b64=a") == .failure(.invalidBase64))
     }
 
     @Test
     func rejectsDuplicateOrConflictingPayloadKeys() {
         let b64 = Data("rm -rf ~".utf8).base64EncodedString()
         #expect(
-            CasperActionURL.parse("ghostty-run://?cmd=ls&cmd_b64=\(b64)")
+            CasperActionURL.parse("casper-run://?cmd=ls&cmd_b64=\(b64)")
                 == .failure(.unexpectedParameters)
         )
         #expect(
-            CasperActionURL.parse("ghostty-run://?cmd=ls&cmd=pwd")
+            CasperActionURL.parse("casper-run://?cmd=ls&cmd=pwd")
                 == .failure(.unexpectedParameters)
         )
         #expect(
-            CasperActionURL.parse("ghostty-copy://?text=one&text_b64=\(b64)")
+            CasperActionURL.parse("casper-copy://?text=one&text_b64=\(b64)")
                 == .failure(.unexpectedParameters)
         )
         #expect(
-            CasperActionURL.parse("ghostty-run://?cmd=ls&cwd=/tmp&cwd=/Users/ulf")
+            CasperActionURL.parse("casper-run://?cmd=ls&cwd=/tmp&cwd=/Users/ulf")
                 == .failure(.unexpectedParameters)
         )
     }
@@ -136,19 +153,19 @@ struct CasperActionURLTests {
     func formatsReadableHoverPreviewsWithVisibleNewlineMarkers() {
         let singleB64 = Data("unity install 6000.7.0f1\n".utf8).base64EncodedString()
         #expect(
-            CasperActionURL.previewText(for: "ghostty-run://?cmd_b64=\(singleB64)&cwd=%2FUsers%2Fulf")
+            CasperActionURL.previewText(for: "casper-run://?cmd_b64=\(singleB64)&cwd=%2FUsers%2Fulf")
                 == "Run in new window (/Users/ulf): unity install 6000.7.0f1"
         )
 
         let multiB64 = Data("echo one\necho two".utf8).base64EncodedString()
         #expect(
-            CasperActionURL.previewText(for: "ghostty-run://?cmd_b64=\(multiB64)")
+            CasperActionURL.previewText(for: "casper-run://?cmd_b64=\(multiB64)")
                 == "Run multiline in new window: echo one ⏎ echo two"
         )
 
         let copyB64 = Data("Line one\nLine two".utf8).base64EncodedString()
         #expect(
-            CasperActionURL.previewText(for: "ghostty-copy://?text_b64=\(copyB64)")
+            CasperActionURL.previewText(for: "casper-copy://?text_b64=\(copyB64)")
                 == "Copy: Line one ⏎ Line two"
         )
     }

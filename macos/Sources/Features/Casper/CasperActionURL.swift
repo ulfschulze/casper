@@ -1,8 +1,10 @@
 import Foundation
 
 enum CasperActionURL: Equatable, Sendable {
-    static let runScheme = "ghostty-run"
-    static let copyScheme = "ghostty-copy"
+    static let runScheme = "casper-run"
+    static let copyScheme = "casper-copy"
+    static let runSchemes: Set<String> = [runScheme, "ghostty-run"]
+    static let copySchemes: Set<String> = [copyScheme, "ghostty-copy"]
 
     case runCommand(command: String, workingDirectory: String?)
     case copyText(String)
@@ -69,7 +71,8 @@ enum CasperActionURL: Equatable, Sendable {
             let scalars = value.unicodeScalars
             guard let colon = scalars.firstIndex(of: ":") else { return false }
             let scheme = String(scalars[..<colon]).lowercased()
-            return scheme == CasperActionURL.runScheme || scheme == CasperActionURL.copyScheme
+            return CasperActionURL.runSchemes.contains(scheme)
+                || CasperActionURL.copySchemes.contains(scheme)
         }
 
         var hasDoubleSlashAfterScheme: Bool {
@@ -104,14 +107,13 @@ enum CasperActionURL: Equatable, Sendable {
 
         let items = components.queryItems ?? []
 
-        switch scheme {
-        case runScheme:
+        if runSchemes.contains(scheme) {
             return parseRun(items: items)
-        case copyScheme:
-            return parseCopy(items: items)
-        default:
-            return nil
         }
+        if copySchemes.contains(scheme) {
+            return parseCopy(items: items)
+        }
+        return nil
     }
 
     static func previewText(for raw: String) -> String? {
