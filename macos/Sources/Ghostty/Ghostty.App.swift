@@ -854,28 +854,9 @@ extension Ghostty {
         }
 
         private static func openUntrustedURL(_ value: String) -> Bool {
-            if CasperActionDispatcher.handleIfActionURL(value) { return true }
-            let target = UntrustedURL(value)
-            switch target.decision {
-            case .allow(let url):
-                _ = NSWorkspace.shared.open(url)
-
-            case .confirm(let url):
-                UntrustedURLAlert.presentConfirmation(
-                    for: url,
-                    displayString: target.displayString
-                )
-
-            case .deny(let reason):
-                UntrustedURLAlert.presentBlock(
-                    reason: reason,
-                    displayString: target.displayString
-                )
-            }
-
-            // Always report OSC 8 actions as handled. Returning false would
-            // cause the core to retry with the unrestricted fallback opener.
-            return true
+            // Always report OSC 8 / terminal URL actions as handled so core never
+            // retries with the unrestricted fallback opener.
+            CasperActionDispatcher.openTerminalURL(value)
         }
 
         private static func undo(_ app: ghostty_app_t, target: ghostty_target_s) -> Bool {
@@ -1193,6 +1174,7 @@ extension Ghostty {
             case GHOSTTY_TARGET_SURFACE:
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
+                CasperAttentionCoordinator.recordBell(on: surfaceView)
                 NotificationCenter.default.post(
                     name: .ghosttyBellDidRing,
                     object: surfaceView
@@ -1598,6 +1580,7 @@ extension Ghostty {
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
                 guard let title = String(cString: n.title!, encoding: .utf8) else { return }
                 guard let body = String(cString: n.body!, encoding: .utf8) else { return }
+                CasperAttentionCoordinator.recordNotification(title: title, body: body, on: surfaceView)
                 showDesktopNotification(surfaceView, title: title, body: body)
 
             default:
@@ -1640,6 +1623,7 @@ extension Ghostty {
             case GHOSTTY_TARGET_SURFACE:
                 guard let surface = target.target.surface else { return }
                 guard let surfaceView = self.surfaceView(from: surface) else { return }
+                CasperAttentionCoordinator.recordCommandFinished(v, on: surfaceView)
 
                 // Determine if we even care about command finish notifications
                 guard let config = (NSApplication.shared.delegate as? AppDelegate)?.ghostty.config else { return }

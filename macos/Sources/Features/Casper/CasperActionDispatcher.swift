@@ -3,6 +3,23 @@ import GhosttyKit
 import SwiftUI
 
 enum CasperActionDispatcher {
+    static func openTerminalURL(_ value: String) -> Bool {
+        if handleIfActionURL(value) { return true }
+        let target = UntrustedURL(value)
+        switch target.decision {
+        case .allow(let url):
+            if CasperQuickLookController.handleIfRequested(url) { return true }
+            _ = NSWorkspace.shared.open(url)
+
+        case .confirm(let url):
+            UntrustedURLAlert.presentConfirmation(for: url, displayString: target.displayString)
+
+        case .deny(let reason):
+            UntrustedURLAlert.presentBlock(reason: reason, displayString: target.displayString)
+        }
+        return true
+    }
+
     /// Returns `true` if `rawURL` uses a Casper action scheme (valid or invalid) so
     /// Ghostty never forwards Casper action links to macOS Launch Services.
     static func handleIfActionURL(_ rawURL: String) -> Bool {
@@ -252,9 +269,7 @@ private struct CasperToastView: View {
     let message: String
 
     private var accentColor: Color {
-        colorScheme == .dark
-            ? Color(red: 0.46, green: 0.88, blue: 0.92)
-            : Color(red: 0.16, green: 0.56, blue: 0.62)
+        CasperTokens.cyan(colorScheme)
     }
 
     var body: some View {

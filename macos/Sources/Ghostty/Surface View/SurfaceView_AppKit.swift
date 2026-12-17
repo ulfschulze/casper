@@ -107,7 +107,11 @@ extension Ghostty {
         @Published private(set) var backgroundColor: Color?
 
         /// True when the bell is active. This is set inactive on focus or event.
-        @Published private(set) var bell: Bool = false
+        @Published private(set) var bell: Bool = false {
+            didSet {
+                if !bell { casperAttention = nil }
+            }
+        }
 
         /// A clipboard confirmation waiting to be handled by its controller.
         @Published var pendingClipboardConfirmation: ClipboardConfirmationRequest? {
@@ -452,6 +456,7 @@ extension Ghostty {
             // sent to stop things like mouse selection.
             if !focused {
                 suppressNextLeftMouseUp = false
+                casperQuickLookModifierActive = false
             }
 
             // Notify libghostty
@@ -920,8 +925,9 @@ extension Ghostty {
         }
 
         override func mouseDown(with event: NSEvent) {
+            casperPrepareMouseDown(event)
             guard let surface = self.surface else { return }
-            let mods = Ghostty.ghosttyMods(event.modifierFlags)
+            let mods = Ghostty.ghosttyMods(CasperQuickLookPolicy.coreLinkMouseFlags(from: event.modifierFlags))
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
         }
 
@@ -938,7 +944,7 @@ extension Ghostty {
 
             // If we have an active surface, report the event
             guard let surface = self.surface else { return }
-            let mods = Ghostty.ghosttyMods(event.modifierFlags)
+            let mods = Ghostty.ghosttyMods(CasperQuickLookPolicy.coreLinkMouseFlags(from: event.modifierFlags))
             ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, mods)
 
             // Release pressure
@@ -1002,23 +1008,17 @@ extension Ghostty {
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
 
-            guard let surfaceModel else { return }
-
             // On mouse enter we need to reset our cursor position. This is
             // super important because we set it to -1/-1 on mouseExit and
             // lots of mouse logic (i.e. whether to send mouse reports) depend
             // on the position being in the viewport if it is.
-            let mouseEvent = Ghostty.Input.MousePosEvent(
-                x: pos.x,
-                y: frame.height - pos.y,
-                mods: .init(nsFlags: event.modifierFlags)
-            )
-            surfaceModel.sendMousePos(mouseEvent)
+            casperSendMousePos(pos, modifierFlags: event.modifierFlags)
         }
 
         override func mouseExited(with event: NSEvent) {
             mouseOverSurface = false
             mouseLocationInSurface = nil
+            casperQuickLookModifierActive = false
             guard let surfaceModel else { return }
 
             // If the mouse is being dragged then we don't have to emit
@@ -1041,15 +1041,7 @@ extension Ghostty {
             let pos = self.convert(event.locationInWindow, from: nil)
             mouseLocationInSurface = pos
 
-            guard let surfaceModel else { return }
-
-            // Convert window position to view position. Note (0, 0) is bottom left.
-            let mouseEvent = Ghostty.Input.MousePosEvent(
-                x: pos.x,
-                y: frame.height - pos.y,
-                mods: .init(nsFlags: event.modifierFlags)
-            )
-            surfaceModel.sendMousePos(mouseEvent)
+            casperSendMousePos(pos, modifierFlags: event.modifierFlags)
 
             // Handle focus-follows-mouse
             if let window,
@@ -1489,6 +1481,7 @@ extension Ghostty {
             }
 
             _ = keyAction(action, event: event)
+            casperSyncQuickLookModifiers(event.modifierFlags)
         }
 
         private func keyAction(

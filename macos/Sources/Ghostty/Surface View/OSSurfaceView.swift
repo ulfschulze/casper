@@ -55,6 +55,9 @@ extension Ghostty {
         /// A message sent from `ghostty_surface_t` when a child process exited
         @Published private(set) var childExitedMessage: ChildExitedMessage?
 
+        @Published var casperAttention: CasperAttentionKind?
+        @Published var casperQuickLookModifierActive: Bool = false
+
         var surface: ghostty_surface_t? {
             nil
         }

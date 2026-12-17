@@ -6,9 +6,19 @@ struct URLHoverBanner: View {
     let padding: CGFloat = 5
     let cornerRadius: CGFloat = 9
     let url: String
+    var isQuickLookActive: Bool = false
 
     private var displayedURL: String {
-        CasperActionURL.previewText(for: url) ?? UntrustedURL(url).displayString
+        if let actionPreview = CasperActionURL.previewText(for: url) {
+            return actionPreview
+        }
+        let target = UntrustedURL(url)
+        if isQuickLookActive,
+           case .allow(let resolved) = target.decision,
+           CasperQuickLookPolicy.isPreviewableLocalFile(resolved) {
+            return "QuickLook: \(target.displayString)"
+        }
+        return target.displayString
     }
 
     var body: some View {

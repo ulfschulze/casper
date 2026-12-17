@@ -29,10 +29,41 @@ extension Ghostty {
             surfaceFocus || lastFocusedSurface?.value === surfaceView
         }
 
+        private var isActivePane: Bool {
+            isFocusedSurface && windowFocus
+        }
+
+        private var casperHeaderState: CasperPaneHeaderState {
+            CasperPaneHeaderState(
+                title: CasperPaneTitle.resolve(
+                    titleOverride: surfaceView.titleOverride,
+                    pwd: surfaceView.pwd,
+                    terminalTitle: surfaceView.title
+                ),
+                isFocused: isActivePane,
+                attention: surfaceView.casperAttention
+            )
+        }
+
+        private func focusPane() {
+            surfaceView.window?.makeKeyAndOrderFront(nil)
+            Ghostty.moveFocus(to: surfaceView)
+            surfaceView.casperAttention = nil
+        }
+
         var body: some View {
             let center = NotificationCenter.default
 
-            ZStack {
+            VStack(spacing: 0) {
+                CasperPaneHeaderView(
+                    state: casperHeaderState,
+                    showDragHandle: ghostty.config.dragHandle != .never,
+                    onFocus: focusPane
+                ) {
+                    CasperHeaderDragHandle(surfaceView: surfaceView)
+                }
+
+                ZStack {
                 // We use a GeometryReader to get the frame bounds so that our metal surface
                 // is up to date. See TerminalSurfaceView for why we don't use the NSView
                 // resize callback.
@@ -100,7 +131,10 @@ extension Ghostty {
                 VStack(spacing: 0) {
                     // If we have a URL from hovering a link, we show that.
                     if let url = surfaceView.hoverUrl {
-                        URLHoverBanner(url: url)
+                        URLHoverBanner(
+                            url: url,
+                            isQuickLookActive: surfaceView.casperQuickLookModifierActive
+                        )
                     }
 
                     // Show a bar to indicate a child process has exited.
@@ -161,12 +195,16 @@ extension Ghostty {
                     }
                 }
 
-                // Grab handle for dragging the window. We want this to appear at the very
-                // top Z-index os it isn't faded by the unfocused overlay.
-                SurfaceGrabHandle(
-                    surfaceView: surfaceView,
-                    dragHandle: ghostty.config.dragHandle,
+                }
+            }
+            .overlay {
+                CasperPaneAttentionBorder(
+                    attention: surfaceView.casperAttention,
+                    isFocused: isActivePane
                 )
+            }
+            .onAppear {
+                windowFocus = surfaceView.window?.isKeyWindow ?? true
             }
         }
     }

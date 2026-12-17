@@ -1,0 +1,76 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct CasperPaneStateTests {
+    @Test
+    func resolvesPaneTitlePriority() {
+        #expect(
+            CasperPaneTitle.resolve(
+                titleOverride: "Custom Tab",
+                pwd: "/Users/ulf/repos/igor",
+                terminalTitle: "zsh",
+                homeDirectory: "/Users/ulf"
+            ) == "Custom Tab"
+        )
+        #expect(
+            CasperPaneTitle.resolve(
+                titleOverride: nil,
+                pwd: "/Users/ulf/repos/get-money-roll-a-ball.feat-lan-multiplayer",
+                terminalTitle: "agy",
+                homeDirectory: "/Users/ulf"
+            ) == "get-money-roll-a-ball.feat-lan-multiplayer"
+        )
+        #expect(
+            CasperPaneTitle.resolve(
+                titleOverride: nil,
+                pwd: "/Users/ulf/",
+                terminalTitle: "zsh",
+                homeDirectory: "/Users/ulf"
+            ) == "~"
+        )
+        #expect(
+            CasperPaneTitle.resolve(
+                titleOverride: nil,
+                pwd: nil,
+                terminalTitle: "ssh prod",
+                homeDirectory: "/Users/ulf"
+            ) == "ssh prod"
+        )
+        #expect(
+            CasperPaneTitle.resolve(
+                titleOverride: nil,
+                pwd: nil,
+                terminalTitle: "👻",
+                homeDirectory: "/Users/ulf"
+            ) == "Casper"
+        )
+    }
+
+    @Test
+    func classifiesNotificationsBySeverityAndIntent() {
+        #expect(CasperAttentionClassifier.classifyNotification(title: "Build Failed", body: "exit 1") == .error)
+        #expect(CasperAttentionClassifier.classifyNotification(title: "Approval needed", body: "Run command?") == .needsInput)
+        #expect(CasperAttentionClassifier.classifyNotification(title: "Command Succeeded", body: "Tests passed") == .done)
+        #expect(CasperAttentionClassifier.classifyNotification(title: "Notice", body: "Check window") == .needsInput)
+    }
+
+    @Test
+    func classifiesCommandFinishedWithDurationThreshold() {
+        #expect(CasperAttentionClassifier.classifyCommandFinished(exitCode: 0, durationSeconds: 0.4) == nil)
+        #expect(CasperAttentionClassifier.classifyCommandFinished(exitCode: 1, durationSeconds: 2.9) == nil)
+        #expect(CasperAttentionClassifier.classifyCommandFinished(exitCode: 0, durationSeconds: 3.0) == .done)
+        #expect(CasperAttentionClassifier.classifyCommandFinished(exitCode: 1, durationSeconds: 5.2) == .error)
+    }
+
+    @Test
+    func mergesAttentionWithoutDowngradingHigherPriority() {
+        #expect(CasperAttentionClassifier.merged(current: nil, incoming: .done) == .done)
+        #expect(CasperAttentionClassifier.merged(current: .done, incoming: .needsInput) == .needsInput)
+        #expect(CasperAttentionClassifier.merged(current: .needsInput, incoming: .error) == .error)
+        #expect(CasperAttentionClassifier.merged(current: .error, incoming: .done) == .error)
+        #expect(CasperAttentionClassifier.merged(current: .error, incoming: .needsInput) == .error)
+        #expect(CasperAttentionClassifier.merged(current: .needsInput, incoming: .done) == .needsInput)
+    }
+}

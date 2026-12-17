@@ -1,0 +1,76 @@
+import AppKit
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct CasperQuickLookPolicyTests {
+    @Test
+    func requiresExactOptionCommandModifiersForRegularFiles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appending(path: "preview.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: file)
+
+        #expect(CasperQuickLookPolicy.shouldPreview(url: file, modifiers: [.command, .option]))
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: file, modifiers: [.command]))
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: file, modifiers: [.option]))
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: file, modifiers: [.command, .option, .shift]))
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: file, modifiers: [.command, .option, .control]))
+    }
+
+    @Test
+    func skipsWebURLsDirectoriesAndAppBundles() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let appBundle = dir.appending(path: "Demo.app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: appBundle, withIntermediateDirectories: false)
+
+        let web = URL(string: "https://ghostty.org")!
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: web, modifiers: [.command, .option]))
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: dir, modifiers: [.command, .option]))
+        #expect(!CasperQuickLookPolicy.shouldPreview(url: appBundle, modifiers: [.command, .option]))
+    }
+
+    @Test
+    func resolvesSymlinksAndStripsFragmentsSafely() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let targetFile = dir.appending(path: "notes.md")
+        try Data("# Casper".utf8).write(to: targetFile)
+
+        let symlinkToFile = dir.appending(path: "latest.md")
+        try FileManager.default.createSymbolicLink(at: symlinkToFile, withDestinationURL: targetFile)
+
+        let appBundle = dir.appending(path: "Demo.app", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: appBundle, withIntermediateDirectories: false)
+        let symlinkToApp = dir.appending(path: "link-app")
+        try FileManager.default.createSymbolicLink(at: symlinkToApp, withDestinationURL: appBundle)
+
+        let fragmentURL = URL(string: "\(targetFile.absoluteString)#L10-L20")!
+        let canonicalTarget = UntrustedURL.canonicalFilesystemPath(for: targetFile.path)
+
+        #expect(CasperQuickLookPolicy.previewURL(for: symlinkToFile)?.path == canonicalTarget)
+        #expect(CasperQuickLookPolicy.previewURL(for: fragmentURL)?.path == canonicalTarget)
+        #expect(CasperQuickLookPolicy.previewURL(for: fragmentURL)?.fragment == nil)
+        #expect(CasperQuickLookPolicy.previewURL(for: symlinkToApp) == nil)
+        #expect(CasperQuickLookPolicy.previewURL(for: dir.appending(path: "missing.png")) == nil)
+    }
+
+    @Test
+    func stripsOptionOnlyForExactOptionCommandMouseFlags() {
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option]) == [.command])
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.option]) == [.option])
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command]) == [.command])
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option, .shift]) == [.command, .option, .shift])
+    }
+}
