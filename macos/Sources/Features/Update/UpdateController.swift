@@ -35,7 +35,7 @@ class UpdateController {
         )
     }
 
-    private static let updatesDisabledInCasper = true
+    static let updatesDisabledInCasper = true
 
     /// Start the updater.
     ///

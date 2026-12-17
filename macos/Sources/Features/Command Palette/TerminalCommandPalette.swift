@@ -87,7 +87,7 @@ struct TerminalCommandPaletteView: View {
     private var updateOptions: [CommandOption] {
         var options: [CommandOption] = []
 
-        guard let updateViewModel else {
+        guard !UpdateController.updatesDisabledInCasper, let updateViewModel else {
             return options
         }
 
@@ -128,7 +128,9 @@ struct TerminalCommandPaletteView: View {
     private var terminalOptions: [CommandOption] {
         guard let appDelegate = NSApp.delegate as? AppDelegate else { return [] }
         return appDelegate.ghostty.config.commandPaletteEntries
-            .filter(\.isSupported)
+            .filter { entry in
+                entry.isSupported && !(UpdateController.updatesDisabledInCasper && entry.action == "check_for_updates")
+            }
             .map { c in
                 let symbols = appDelegate.ghostty.config.keyboardShortcut(for: c.action)?.keyList
                 return CommandOption(
