@@ -138,6 +138,19 @@ enum CasperActionURL: Equatable, Sendable {
         }
     }
 
+    var hoverDetail: String {
+        switch self {
+        case .runCommand(let command, let cwd):
+            let visible = command.visibleSingleLinePreview()
+            if let cwd, !cwd.isEmpty {
+                return "\(UntrustedURL.escapeUnsafeCharacters(cwd)) · \(visible)"
+            }
+            return visible
+        case .copyText(let text):
+            return text.visibleSingleLinePreview()
+        }
+    }
+
     private static func parseRun(items: [URLQueryItem]) -> Result<CasperActionURL, ParseError> {
         let allowedKeys: Set<String> = ["cmd", "cmd_b64", "cwd", "cwd_b64"]
         guard items.allSatisfy({ allowedKeys.contains($0.name) }) else {

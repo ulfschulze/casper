@@ -264,7 +264,7 @@ private enum CasperToastPresenter {
     }
 }
 
-private struct CasperToastView: View {
+struct CasperToastView: View {
     @Environment(\.colorScheme) private var colorScheme
     let message: String
 

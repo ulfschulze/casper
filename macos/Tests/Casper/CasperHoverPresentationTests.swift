@@ -1,0 +1,115 @@
+import Foundation
+import Testing
+@testable import Ghostty
+
+@Suite
+struct CasperHoverPresentationTests {
+    @Test
+    func classifiesActionURLsInDispatchOrder() {
+        let runSingle = CasperHoverPresentation.resolve(
+            url: "ghostty-run://?cmd=git%20status&cwd=~%2Frepos%2Fcasper",
+            isQuickLookActive: true
+        )
+        #expect(runSingle.kind == .runCommand(isMultiline: false))
+        #expect(runSingle.eyebrow == "RUN IN NEW WINDOW")
+        #expect(runSingle.detail == "~/repos/casper · git status")
+        #expect(runSingle.shortcut == "⌘Click")
+
+        let runMulti = CasperHoverPresentation.resolve(
+            url: "ghostty-run://?cmd=echo%20one%0Aecho%20two",
+            isQuickLookActive: false,
+            mouseCaptured: true
+        )
+        #expect(runMulti.kind == .runCommand(isMultiline: true))
+        #expect(runMulti.eyebrow == "RUN MULTILINE IN NEW WINDOW")
+        #expect(runMulti.detail == "echo one ⏎ echo two")
+        #expect(runMulti.shortcut == "⇧⌘Click")
+
+        let copy = CasperHoverPresentation.resolve(
+            url: "ghostty-copy://?text=swift%20test",
+            isQuickLookActive: false
+        )
+        #expect(copy.kind == .copyText)
+        #expect(copy.eyebrow == "COPY")
+        #expect(copy.detail == "swift test")
+        #expect(copy.shortcut == "⌘Click")
+
+        let invalid = CasperHoverPresentation.resolve(
+            url: "ghostty-run://?cmd=echo&extra=1",
+            isQuickLookActive: false
+        )
+        #expect(invalid.kind == .invalidAction)
+        #expect(invalid.eyebrow == "INVALID ACTION")
+        #expect(invalid.shortcut == nil)
+    }
+
+    @Test
+    func marksDeniedLinksBlockedRatherThanOpen() {
+        let missing = CasperHoverPresentation.resolve(
+            url: "file:///Users/ulf/this-file-should-never-exist-casper-test",
+            isQuickLookActive: true
+        )
+        #expect(missing.kind == .blocked)
+        #expect(missing.eyebrow == "BLOCKED")
+        #expect(missing.shortcut == nil)
+
+        let bidi = CasperHoverPresentation.resolve(
+            url: "https://example.com/\u{202E}txt.exe",
+            isQuickLookActive: false
+        )
+        #expect(bidi.kind == .blocked)
+        #expect(bidi.eyebrow == "BLOCKED")
+        #expect(bidi.shortcut == nil)
+
+        let noHost = CasperHoverPresentation.resolve(
+            url: "https://",
+            isQuickLookActive: false
+        )
+        #expect(noHost.kind == .blocked)
+        #expect(noHost.eyebrow == "BLOCKED")
+        #expect(noHost.shortcut == nil)
+    }
+
+    @Test
+    func classifiesQuickLookAndOpenWithMouseCaptureAwareness() throws {
+        let tempFile = FileManager.default.temporaryDirectory
+            .appendingPathComponent("casper-hover-\(UUID().uuidString).txt")
+        try "hello".write(to: tempFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: tempFile) }
+
+        let quickLook = CasperHoverPresentation.resolve(
+            url: tempFile.absoluteString,
+            isQuickLookActive: true,
+            mouseCaptured: false
+        )
+        #expect(quickLook.kind == .quickLook)
+        #expect(quickLook.eyebrow == "QUICKLOOK")
+        #expect(quickLook.shortcut == "⌥⌘Click")
+
+        let quickLookCaptured = CasperHoverPresentation.resolve(
+            url: tempFile.absoluteString,
+            isQuickLookActive: true,
+            mouseCaptured: true
+        )
+        #expect(quickLookCaptured.kind == .quickLook)
+        #expect(quickLookCaptured.shortcut == "⇧⌥⌘Click")
+
+        let openDir = CasperHoverPresentation.resolve(
+            url: FileManager.default.temporaryDirectory.absoluteString,
+            isQuickLookActive: true,
+            mouseCaptured: false
+        )
+        #expect(openDir.kind == .open)
+        #expect(openDir.eyebrow == "OPEN")
+        #expect(openDir.shortcut == "⌘Click")
+
+        let web = CasperHoverPresentation.resolve(
+            url: "https://ghostty.org/docs",
+            isQuickLookActive: false
+        )
+        #expect(web.kind == .open)
+        #expect(web.eyebrow == "OPEN")
+        #expect(web.detail == "https://ghostty.org/docs")
+        #expect(web.shortcut == "⌘Click")
+    }
+}

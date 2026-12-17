@@ -84,4 +84,54 @@ struct CasperPaneStateTests {
         #expect(CasperAttentionClassifier.merged(current: .needsInput, incoming: .done) == .needsInput)
         #expect(CasperAttentionClassifier.merged(current: .needsInput, incoming: .error) == .needsInput)
     }
+
+    @Test
+    func abbreviatesPathRespectingHomeComponentBoundary() {
+        #expect(CasperPaneTitle.abbreviatedPath("/Users/ulf", homeDirectory: "/Users/ulf") == "~")
+        #expect(CasperPaneTitle.abbreviatedPath("/Users/ulf/", homeDirectory: "/Users/ulf") == "~")
+        #expect(
+            CasperPaneTitle.abbreviatedPath(
+                "/Users/ulf/repos/steuererklaerung-unterlagen-2026",
+                homeDirectory: "/Users/ulf"
+            ) == "~/repos/steuererklaerung-unterlagen-2026"
+        )
+        // Must not treat /Users/ulf2 as under /Users/ulf.
+        #expect(
+            CasperPaneTitle.abbreviatedPath("/Users/ulf2/repos/casper", homeDirectory: "/Users/ulf")
+                == "/Users/ulf2/repos/casper"
+        )
+        #expect(CasperPaneTitle.abbreviatedPath("/", homeDirectory: "/Users/ulf") == "/")
+    }
+
+    @Test
+    func resolvesSubtitleOnlyWhenDistinctFromTitle() {
+        #expect(
+            CasperPaneTitle.resolveSubtitle(
+                title: "casper",
+                pwd: "/Users/ulf/repos/casper",
+                homeDirectory: "/Users/ulf"
+            ) == "~/repos/casper"
+        )
+        #expect(
+            CasperPaneTitle.resolveSubtitle(
+                title: "~",
+                pwd: "/Users/ulf",
+                homeDirectory: "/Users/ulf"
+            ) == nil
+        )
+        #expect(
+            CasperPaneTitle.resolveSubtitle(
+                title: "/",
+                pwd: "/",
+                homeDirectory: "/Users/ulf"
+            ) == nil
+        )
+        #expect(
+            CasperPaneTitle.resolveSubtitle(
+                title: "Casper",
+                pwd: nil,
+                homeDirectory: "/Users/ulf"
+            ) == nil
+        )
+    }
 }

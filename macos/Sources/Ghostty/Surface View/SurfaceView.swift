@@ -34,11 +34,16 @@ extension Ghostty {
         }
 
         private var casperHeaderState: CasperPaneHeaderState {
-            CasperPaneHeaderState(
-                title: CasperPaneTitle.resolve(
-                    titleOverride: surfaceView.titleOverride,
-                    pwd: surfaceView.pwd,
-                    terminalTitle: surfaceView.title
+            let title = CasperPaneTitle.resolve(
+                titleOverride: surfaceView.titleOverride,
+                pwd: surfaceView.pwd,
+                terminalTitle: surfaceView.title
+            )
+            return CasperPaneHeaderState(
+                title: title,
+                subtitle: CasperPaneTitle.resolveSubtitle(
+                    title: title,
+                    pwd: surfaceView.pwd
                 ),
                 isFocused: isActivePane,
                 attention: surfaceView.casperAttention
@@ -474,9 +479,13 @@ extension Ghostty {
                 }
                 .background(
                     GeometryReader { barGeo in
-                        Color.clear.onAppear {
-                            barSize = barGeo.size
-                        }
+                        Color.clear
+                            .onAppear {
+                                barSize = barGeo.size
+                            }
+                            .onChange(of: barGeo.size) { newSize in
+                                barSize = newSize
+                            }
                     }
                 )
                 .padding(padding)

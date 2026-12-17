@@ -33,8 +33,21 @@ enum CasperAttentionKind: Equatable, Sendable {
 
 struct CasperPaneHeaderState: Equatable, Sendable {
     let title: String
+    let subtitle: String?
     let isFocused: Bool
     let attention: CasperAttentionKind?
+
+    init(
+        title: String,
+        subtitle: String? = nil,
+        isFocused: Bool,
+        attention: CasperAttentionKind?
+    ) {
+        self.title = title
+        self.subtitle = subtitle
+        self.isFocused = isFocused
+        self.attention = attention
+    }
 }
 
 enum CasperPaneTitle {
@@ -67,6 +80,31 @@ enum CasperPaneTitle {
         }
         let last = URL(filePath: normalizedPath).lastPathComponent
         return last.isEmpty ? normalizedPath : last
+    }
+
+    static func abbreviatedPath(_ path: String, homeDirectory: String = NSHomeDirectory()) -> String {
+        let normalizedHome = homeDirectory.trimmingTrailingSlashes()
+        let normalizedPath = path.trimmingTrailingSlashes()
+        guard !normalizedPath.isEmpty else { return "/" }
+        guard !normalizedHome.isEmpty else { return normalizedPath }
+        if normalizedPath == normalizedHome {
+            return "~"
+        }
+        let homePrefix = normalizedHome == "/" ? "/" : normalizedHome + "/"
+        if normalizedPath.hasPrefix(homePrefix) {
+            return "~/" + normalizedPath.dropFirst(homePrefix.count)
+        }
+        return normalizedPath
+    }
+
+    static func resolveSubtitle(
+        title: String,
+        pwd: String?,
+        homeDirectory: String = NSHomeDirectory()
+    ) -> String? {
+        guard let cleanPwd = trimmedNonEmpty(pwd) else { return nil }
+        let abbreviated = abbreviatedPath(cleanPwd, homeDirectory: homeDirectory)
+        return abbreviated == title ? nil : abbreviated
     }
 
     private static func trimmedNonEmpty(_ raw: String?) -> String? {
