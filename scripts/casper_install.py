@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""Build, brand, sign, verify, and atomically install Casper.app from Ghostty."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import plistlib
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+BUNDLE_ID = "com.ulfschulze.casper"
+APP_NAME = "Casper"
+DEST_APP = Path("/Applications/Casper.app")
+ICON_SIZES = [
+    (16, "icon_16x16.png"),
+    (32, "icon_16x16@2x.png"),
+    (32, "icon_32x32.png"),
+    (64, "icon_32x32@2x.png"),
+    (128, "icon_128x128.png"),
+    (256, "icon_128x128@2x.png"),
+    (256, "icon_256x256.png"),
+    (512, "icon_256x256@2x.png"),
+    (512, "icon_512x512.png"),
+    (1024, "icon_512x512@2x.png"),
+]
+
+
+def run(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    capture: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd) if cwd else None,
+        env=env,
+        text=True,
+        capture_output=capture,
+        check=True,
+    )
+
+
+def clean_xcode_env() -> dict[str, str]:
+    return {
+        "HOME": os.environ["HOME"],
+        "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+    }
+
+
+def ensure_xcframework(repo_root: Path, *, rebuild_core: bool) -> None:
+    xcframework = repo_root / "macos" / "GhosttyKit.xcframework"
+    if xcframework.exists() and not rebuild_core:
+        return
+    print("==> Building native ReleaseFast GhosttyKit.xcframework...")
+    run(
+        [
+            "zig",
+            "build",
+            "-Doptimize=ReleaseFast",
+            "-Dxcframework-target=native",
+            "-Demit-macos-app=false",
+        ],
+        cwd=repo_root,
+    )
+
+
+def generate_icns(source_png: Path, out_icns: Path) -> None:
+    if not source_png.is_file():
+        raise FileNotFoundError(f"Missing Casper icon source PNG: {source_png}")
+    with tempfile.TemporaryDirectory(prefix="casper-iconset-") as tmpdir:
+        iconset = Path(tmpdir) / "Casper.iconset"
+        iconset.mkdir()
+        for px, filename in ICON_SIZES:
+            run(
+                [
+                    "sips",
+                    "-z",
+                    str(px),
+                    str(px),
+                    str(source_png),
+                    "--out",
+                    str(iconset / filename),
+                ],
+                capture=True,
+            )
+        run(["iconutil", "-c", "icns", str(iconset), "-o", str(out_icns)], capture=True)
+
+
+def build_xcode_app(
+    repo_root: Path,
+    *,
+    configuration: str,
+    team_id: str,
+) -> Path:
+    macos_dir = repo_root / "macos"
+    build_dir = macos_dir / "build"
+    cmd = [
+        "xcodebuild",
+        "-project",
+        str(macos_dir / "Ghostty.xcodeproj"),
+        "-scheme",
+        "Ghostty",
+        "-configuration",
+        configuration,
+        "-arch",
+        "arm64",
+        f"SYMROOT={build_dir}",
+        f"PRODUCT_BUNDLE_IDENTIFIER={BUNDLE_ID}",
+        f"INFOPLIST_KEY_CFBundleDisplayName={APP_NAME}",
+    ]
+    if team_id:
+        cmd.extend(
+            [
+                f"DEVELOPMENT_TEAM={team_id}",
+                "CODE_SIGN_STYLE=Automatic",
+                "CODE_SIGN_IDENTITY=Apple Development",
+            ]
+        )
+    cmd.append("build")
+
+    print(f"==> Building macOS app ({configuration}, arm64)...")
+    run(cmd, cwd=macos_dir, env=clean_xcode_env())
+
+    built_app = build_dir / configuration / "Ghostty.app"
+    if not built_app.is_dir():
+        raise FileNotFoundError(f"Expected built app at {built_app}")
+    return built_app
+
+
+def read_codesign_metadata(app_path: Path) -> tuple[str, str]:
+    proc = subprocess.run(
+        ["codesign", "-dvv", str(app_path)],
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    authority = ""
+    team_id = ""
+    for line in proc.stderr.splitlines():
+        if line.startswith("Authority=") and not authority:
+            authority = line.split("=", 1)[1].strip()
+        elif line.startswith("TeamIdentifier="):
+            team_id = line.split("=", 1)[1].strip()
+    return authority, team_id
+
+
+def stamp_casper_bundle(
+    source_app: Path,
+    dest_app: Path,
+    icns_path: Path,
+    commit_sha: str,
+) -> None:
+    if dest_app.exists():
+        shutil.rmtree(dest_app)
+    run(["ditto", str(source_app), str(dest_app)])
+
+    resources_dir = dest_app / "Contents" / "Resources"
+    shutil.copy2(icns_path, resources_dir / f"{APP_NAME}.icns")
+    ghostty_icns = resources_dir / "Ghostty.icns"
+    if ghostty_icns.exists():
+        ghostty_icns.unlink()
+
+    dock_plugin = dest_app / "Contents" / "PlugIns" / "DockTilePlugin.plugin"
+    if dock_plugin.exists():
+        shutil.rmtree(dock_plugin)
+
+    plist_path = dest_app / "Contents" / "Info.plist"
+    with plist_path.open("rb") as fh:
+        info = plistlib.load(fh)
+
+    info["CFBundleIdentifier"] = BUNDLE_ID
+    info["CFBundleName"] = APP_NAME
+    info["CFBundleDisplayName"] = APP_NAME
+    info["CFBundleIconFile"] = APP_NAME
+    info["SUEnableAutomaticChecks"] = False
+    info["GhosttyCommit"] = commit_sha
+    info.pop("CFBundleIconName", None)
+    info.pop("NSDockTilePlugIn", None)
+    info.pop("SUPublicEDKey", None)
+
+    for service in info.get("NSServices", []):
+        menu_item = service.get("NSMenuItem")
+        if isinstance(menu_item, dict) and isinstance(menu_item.get("default"), str):
+            menu_item["default"] = menu_item["default"].replace("Ghostty", APP_NAME)
+
+    with plist_path.open("wb") as fh:
+        plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
+
+
+def sign_and_verify_bundle(
+    app_path: Path,
+    entitlements: Path,
+    *,
+    identity: str,
+    expected_team_id: str,
+    allow_adhoc: bool,
+) -> None:
+    sign_identity = identity if identity else "-"
+    sign_cmd = [
+        "codesign",
+        "--force",
+        "--sign",
+        sign_identity,
+        "--entitlements",
+        str(entitlements),
+        "--timestamp=none",
+    ]
+    if sign_identity != "-":
+        sign_cmd.extend(["--options", "runtime"])
+    sign_cmd.append(str(app_path))
+
+    run(sign_cmd)
+    run(["codesign", "--verify", "--deep", "--strict", "--verbose=1", str(app_path)], capture=True)
+
+    _, actual_team = read_codesign_metadata(app_path)
+    if expected_team_id:
+        if actual_team != expected_team_id:
+            raise RuntimeError(
+                f"Expected TeamIdentifier={expected_team_id}, got '{actual_team}'"
+            )
+    elif (not actual_team or actual_team == "not set") and not allow_adhoc:
+        raise RuntimeError(
+            "Refusing to install ad-hoc signed Casper.app "
+            "(pass CASPER_TEAM_ID=<TEAM_ID> or CASPER_ALLOW_ADHOC=1)"
+        )
+
+    with (app_path / "Contents" / "Info.plist").open("rb") as fh:
+        info = plistlib.load(fh)
+    if info.get("CFBundleIdentifier") != BUNDLE_ID:
+        raise RuntimeError(f"Unexpected CFBundleIdentifier: {info.get('CFBundleIdentifier')}")
+    if info.get("SUEnableAutomaticChecks") is not False:
+        raise RuntimeError("SUEnableAutomaticChecks must be false in Casper.app")
+
+
+def is_casper_running() -> bool:
+    proc = subprocess.run(
+        ["osascript", "-e", f'application id "{BUNDLE_ID}" is running'],
+        text=True,
+        capture_output=True,
+    )
+    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+
+def quit_running_casper() -> None:
+    subprocess.run(
+        ["osascript", "-e", f'tell application id "{BUNDLE_ID}" to quit'],
+        capture_output=True,
+    )
+    deadline = time.monotonic() + 8.0
+    while time.monotonic() < deadline:
+        if not is_casper_running():
+            return
+        time.sleep(0.25)
+
+
+def atomic_install_app(built_casper: Path, dest_app: Path, *, relaunch: bool) -> None:
+    pid = os.getpid()
+    staging = dest_app.parent / f".{APP_NAME}.app.staging.{pid}"
+    backup = dest_app.parent / f".{APP_NAME}.app.backup.{pid}"
+    was_running = is_casper_running()
+
+    try:
+        run(["ditto", str(built_casper), str(staging)])
+        run(["codesign", "--verify", "--deep", "--strict", str(staging)], capture=True)
+
+        if was_running:
+            quit_running_casper()
+
+        moved_old = False
+        try:
+            if dest_app.exists():
+                dest_app.rename(backup)
+                moved_old = True
+            staging.rename(dest_app)
+        except Exception:
+            if moved_old and backup.exists() and not dest_app.exists():
+                backup.rename(dest_app)
+            raise
+        finally:
+            if backup.exists() and dest_app.exists():
+                shutil.rmtree(backup, ignore_errors=True)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+
+    run(["codesign", "--verify", "--deep", "--strict", str(dest_app)], capture=True)
+    lsregister = Path(
+        "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+        "LaunchServices.framework/Support/lsregister"
+    )
+    if lsregister.is_file():
+        subprocess.run([str(lsregister), "-f", str(dest_app)], capture_output=True)
+    if relaunch or was_running:
+        run(["open", "-a", str(dest_app)])
+
+
+def git_commit_sha(repo_root: Path) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo_root), "rev-parse", "--short=9", "HEAD"],
+        text=True,
+        capture_output=True,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else "dev"
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build, sign, and install Casper.app into /Applications/Casper.app.",
+    )
+    parser.add_argument(
+        "--rebuild-core",
+        action="store_true",
+        help="Force rebuilding GhosttyKit.xcframework via zig build.",
+    )
+    parser.add_argument(
+        "--configuration",
+        default=os.environ.get("CASPER_CONFIG", "ReleaseLocal"),
+        help="Xcode configuration (default: ReleaseLocal).",
+    )
+    parser.add_argument(
+        "--team-id",
+        default=os.environ.get("CASPER_TEAM_ID", ""),
+        help="Apple Developer Team ID for stable TCC code signing.",
+    )
+    parser.add_argument(
+        "--allow-adhoc",
+        action="store_true",
+        default=os.environ.get("CASPER_ALLOW_ADHOC") == "1",
+        help="Allow ad-hoc signing when no team ID is provided.",
+    )
+    parser.add_argument(
+        "--build-only",
+        action="store_true",
+        help="Build, brand, sign, and verify without installing to /Applications/Casper.app.",
+    )
+    parser.add_argument(
+        "--relaunch",
+        action="store_true",
+        help="Launch /Applications/Casper.app after installing.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    args = parse_args(argv)
+    if not args.team_id and not args.allow_adhoc:
+        print(
+            "ERROR: set CASPER_TEAM_ID=<APPLE_TEAM_ID> (or pass --allow-adhoc / CASPER_ALLOW_ADHOC=1)",
+            file=sys.stderr,
+        )
+        return 2
+
+    repo_root = Path(__file__).resolve().parent.parent
+    ensure_xcframework(repo_root, rebuild_core=args.rebuild_core)
+
+    built_ghostty = build_xcode_app(
+        repo_root,
+        configuration=args.configuration,
+        team_id=args.team_id,
+    )
+    authority, resolved_team = read_codesign_metadata(built_ghostty)
+    if args.team_id and resolved_team != args.team_id:
+        raise RuntimeError(
+            f"Xcode signed with TeamIdentifier='{resolved_team}', expected '{args.team_id}'"
+        )
+
+    out_casper = repo_root / "macos" / "build" / args.configuration / f"{APP_NAME}.app"
+    entitlements = repo_root / "macos" / "GhosttyReleaseLocal.entitlements"
+    icon_png = repo_root / "macos" / "Casper" / "CasperIcon.png"
+
+    with tempfile.TemporaryDirectory(prefix="casper-icns-") as tmpdir:
+        icns_path = Path(tmpdir) / f"{APP_NAME}.icns"
+        generate_icns(icon_png, icns_path)
+        stamp_casper_bundle(built_ghostty, out_casper, icns_path, git_commit_sha(repo_root))
+
+    sign_and_verify_bundle(
+        out_casper,
+        entitlements,
+        identity=authority if args.team_id else "-",
+        expected_team_id=args.team_id,
+        allow_adhoc=args.allow_adhoc,
+    )
+    print(f"==> Verified signed bundle: {out_casper} (TeamIdentifier={resolved_team or 'adhoc'})")
+
+    if args.build_only:
+        return 0
+
+    atomic_install_app(out_casper, DEST_APP, relaunch=args.relaunch)
+    print(f"==> Installed {DEST_APP}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
