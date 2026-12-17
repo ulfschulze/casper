@@ -33,20 +33,47 @@ enum CasperActionURL: Equatable, Sendable {
         }
     }
 
-    static func isActionScheme(_ raw: String) -> Bool {
-        guard let colon = raw.firstIndex(of: ":") else { return false }
-        let scheme = raw[..<colon].lowercased()
-        return scheme == runScheme || scheme == copyScheme
+    private enum PayloadField {
+        case command
+        case workingDirectory
+        case copyText
+
+        var plainKey: String {
+            switch self {
+            case .command: "cmd"
+            case .workingDirectory: "cwd"
+            case .copyText: "text"
+            }
+        }
+
+        var base64Key: String {
+            switch self {
+            case .command: "cmd_b64"
+            case .workingDirectory: "cwd_b64"
+            case .copyText: "text_b64"
+            }
+        }
+    }
+
+    private struct RawInput {
+        let value: String
+
+        var isActionScheme: Bool {
+            guard let colon = value.firstIndex(of: ":") else { return false }
+            let scheme = value[..<colon].lowercased()
+            return scheme == CasperActionURL.runScheme || scheme == CasperActionURL.copyScheme
+        }
     }
 
     /// Returns `nil` when `raw` does not use a Casper action scheme.
     static func parse(_ raw: String) -> Result<CasperActionURL, ParseError>? {
-        guard isActionScheme(raw) else { return nil }
-        guard !UntrustedURL.containsUnsafeCharacters(raw) else {
+        let input = RawInput(value: raw)
+        guard input.isActionScheme else { return nil }
+        guard !UntrustedURL.containsUnsafeCharacters(input.value) else {
             return .failure(.unsafeCharacters)
         }
         guard
-            let components = URLComponents(string: raw),
+            let components = URLComponents(string: input.value),
             let scheme = components.scheme?.lowercased()
         else {
             return .failure(.invalidURL)
@@ -67,22 +94,29 @@ enum CasperActionURL: Equatable, Sendable {
     static func previewText(for raw: String) -> String? {
         guard let result = parse(raw) else { return nil }
         switch result {
-        case .success(.runCommand(let command, let cwd)):
-            let singleLine = singleLineSummary(command)
-            if let cwd, !cwd.isEmpty {
-                return "Run in new window (\(cwd)): \(singleLine)"
-            }
-            return "Run in new window: \(singleLine)"
-        case .success(.copyText(let text)):
-            return "Copy: \(singleLineSummary(text))"
+        case .success(let action):
+            return action.hoverPreview
         case .failure(let error):
             return error.message
         }
     }
 
+    var hoverPreview: String {
+        switch self {
+        case .runCommand(let command, let cwd):
+            let singleLine = command.collapsedToSingleLine()
+            if let cwd, !cwd.isEmpty {
+                return "Run in new window (\(cwd)): \(singleLine)"
+            }
+            return "Run in new window: \(singleLine)"
+        case .copyText(let text):
+            return "Copy: \(text.collapsedToSingleLine())"
+        }
+    }
+
     private static func parseRun(items: [URLQueryItem]) -> Result<CasperActionURL, ParseError> {
         let rawCommand: String
-        switch decodeParameter(plainKey: "cmd", base64Key: "cmd_b64", from: items) {
+        switch decodeField(.command, from: items) {
         case .success(let value):
             rawCommand = value
         case .failure(let error):
@@ -97,23 +131,22 @@ enum CasperActionURL: Equatable, Sendable {
         guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failure(.emptyPayload)
         }
-        guard !containsDisallowedCommandControl(normalized) else {
+        guard !normalized.containsDisallowedCommandControl() else {
             return .failure(.unsafeCharacters)
         }
 
         let workingDirectory: String?
-        if hasParameter(plainKey: "cwd", base64Key: "cwd_b64", in: items) {
-            switch decodeParameter(plainKey: "cwd", base64Key: "cwd_b64", from: items) {
+        if hasField(.workingDirectory, in: items) {
+            switch decodeField(.workingDirectory, from: items) {
             case .success(let value):
                 let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
+                if trimmed.isEmpty {
                     workingDirectory = nil
-                    break
-                }
-                guard !UntrustedURL.containsUnsafeCharacters(trimmed) else {
+                } else if UntrustedURL.containsUnsafeCharacters(trimmed) {
                     return .failure(.unsafeCharacters)
+                } else {
+                    workingDirectory = trimmed
                 }
-                workingDirectory = trimmed
             case .failure(let error):
                 return .failure(error)
             }
@@ -126,7 +159,7 @@ enum CasperActionURL: Equatable, Sendable {
 
     private static func parseCopy(items: [URLQueryItem]) -> Result<CasperActionURL, ParseError> {
         let rawText: String
-        switch decodeParameter(plainKey: "text", base64Key: "text_b64", from: items) {
+        switch decodeField(.copyText, from: items) {
         case .success(let value):
             rawText = value
         case .failure(let error):
@@ -143,30 +176,30 @@ enum CasperActionURL: Equatable, Sendable {
         return .success(.copyText(rawText))
     }
 
-    private static func hasParameter(plainKey: String, base64Key: String, in items: [URLQueryItem]) -> Bool {
-        items.contains { $0.name == plainKey || $0.name == base64Key }
+    private static func hasField(_ field: PayloadField, in items: [URLQueryItem]) -> Bool {
+        items.contains { $0.name == field.plainKey || $0.name == field.base64Key }
     }
 
-    private static func decodeParameter(
-        plainKey: String,
-        base64Key: String,
+    private static func decodeField(
+        _ field: PayloadField,
         from items: [URLQueryItem]
     ) -> Result<String, ParseError> {
-        if let encoded = items.first(where: { $0.name == base64Key })?.value {
+        if let encoded = items.first(where: { $0.name == field.base64Key })?.value {
             guard !encoded.isEmpty else { return .failure(.emptyPayload) }
-            return decodeBase64UTF8(encoded)
+            return encoded.decodedBase64UTF8()
         }
-        if let plain = items.first(where: { $0.name == plainKey })?.value {
+        if let plain = items.first(where: { $0.name == field.plainKey })?.value {
             guard !plain.isEmpty else { return .failure(.emptyPayload) }
             return .success(plain)
         }
         return .failure(.missingPayload)
     }
+}
 
-    private static func decodeBase64UTF8(_ value: String) -> Result<String, ParseError> {
+private extension String {
+    func decodedBase64UTF8() -> Result<String, CasperActionURL.ParseError> {
         // Accept both standard base64 and URL-safe base64 without mandatory padding.
-        var standard = value
-            .replacingOccurrences(of: "-", with: "+")
+        var standard = replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
         let remainder = standard.count % 4
         if remainder == 1 {
@@ -185,8 +218,8 @@ enum CasperActionURL: Equatable, Sendable {
     }
 
     /// Disallow ESC and control/bidi chars so payloads cannot break out of bracketed paste.
-    private static func containsDisallowedCommandControl(_ value: String) -> Bool {
-        value.unicodeScalars.contains { scalar in
+    func containsDisallowedCommandControl() -> Bool {
+        unicodeScalars.contains { scalar in
             switch scalar.value {
             case 0x09, 0x0A:
                 return false
@@ -202,16 +235,13 @@ enum CasperActionURL: Equatable, Sendable {
         }
     }
 
-    private static func singleLineSummary(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "\r\n", with: " ")
+    func collapsedToSingleLine() -> String {
+        replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
             .replacingOccurrences(of: "\r", with: " ")
             .trimmingCharacters(in: .whitespaces)
     }
-}
 
-private extension String {
     func trimmingTrailingNewlines() -> String {
         var result = self
         while result.last == "\n" || result.last == "\r" {

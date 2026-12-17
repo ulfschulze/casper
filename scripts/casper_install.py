@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import os
 import plistlib
 import shutil
@@ -16,6 +17,10 @@ from pathlib import Path
 BUNDLE_ID = "com.ulfschulze.casper"
 APP_NAME = "Casper"
 DEST_APP = Path("/Applications/Casper.app")
+LSREGISTER_PATH = Path(
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+    "LaunchServices.framework/Support/lsregister"
+)
 ICON_SIZES = [
     (16, "icon_16x16.png"),
     (32, "icon_16x16@2x.png"),
@@ -28,6 +33,14 @@ ICON_SIZES = [
     (512, "icon_512x512.png"),
     (1024, "icon_512x512@2x.png"),
 ]
+
+
+@dataclass(frozen=True)
+class SigningSpec:
+    entitlements: Path
+    identity: str
+    expected_team_id: str
+    allow_adhoc: bool
 
 
 def run(
@@ -135,12 +148,7 @@ def build_xcode_app(
 
 
 def read_codesign_metadata(app_path: Path) -> tuple[str, str]:
-    proc = subprocess.run(
-        ["codesign", "-dvv", str(app_path)],
-        text=True,
-        capture_output=True,
-        check=True,
-    )
+    proc = run(["codesign", "-dvv", str(app_path)], capture=True)
     authority = ""
     team_id = ""
     for line in proc.stderr.splitlines():
@@ -149,6 +157,37 @@ def read_codesign_metadata(app_path: Path) -> tuple[str, str]:
         elif line.startswith("TeamIdentifier="):
             team_id = line.split("=", 1)[1].strip()
     return authority, team_id
+
+
+def rewrite_service_titles(info: dict[str, object]) -> None:
+    services = info.get("NSServices")
+    if not isinstance(services, list):
+        return
+    for service in services:
+        if not isinstance(service, dict):
+            continue
+        menu_item = service.get("NSMenuItem")
+        if isinstance(menu_item, dict) and isinstance(menu_item.get("default"), str):
+            menu_item["default"] = menu_item["default"].replace("Ghostty", APP_NAME)
+
+
+def stamp_info_plist(plist_path: Path, commit_sha: str) -> None:
+    with plist_path.open("rb") as fh:
+        info = plistlib.load(fh)
+
+    info["CFBundleIdentifier"] = BUNDLE_ID
+    info["CFBundleName"] = APP_NAME
+    info["CFBundleDisplayName"] = APP_NAME
+    info["CFBundleIconFile"] = APP_NAME
+    info["SUEnableAutomaticChecks"] = False
+    info["GhosttyCommit"] = commit_sha
+    info.pop("CFBundleIconName", None)
+    info.pop("NSDockTilePlugIn", None)
+    info.pop("SUPublicEDKey", None)
+    rewrite_service_titles(info)
+
+    with plist_path.open("wb") as fh:
+        plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
 
 
 def stamp_casper_bundle(
@@ -171,45 +210,44 @@ def stamp_casper_bundle(
     if dock_plugin.exists():
         shutil.rmtree(dock_plugin)
 
-    plist_path = dest_app / "Contents" / "Info.plist"
-    with plist_path.open("rb") as fh:
+    stamp_info_plist(dest_app / "Contents" / "Info.plist", commit_sha)
+
+
+def verify_codesign_identity(app_path: Path, spec: SigningSpec) -> None:
+    _, actual_team = read_codesign_metadata(app_path)
+    if spec.expected_team_id:
+        if actual_team != spec.expected_team_id:
+            raise RuntimeError(
+                f"Expected TeamIdentifier={spec.expected_team_id}, got '{actual_team}'"
+            )
+        return
+
+    is_adhoc = actual_team in ("", "not set")
+    if is_adhoc and not spec.allow_adhoc:
+        raise RuntimeError(
+            "Refusing to install ad-hoc signed Casper.app "
+            "(pass CASPER_TEAM_ID=<TEAM_ID> or CASPER_ALLOW_ADHOC=1)"
+        )
+
+
+def verify_bundle_plist(app_path: Path) -> None:
+    with (app_path / "Contents" / "Info.plist").open("rb") as fh:
         info = plistlib.load(fh)
-
-    info["CFBundleIdentifier"] = BUNDLE_ID
-    info["CFBundleName"] = APP_NAME
-    info["CFBundleDisplayName"] = APP_NAME
-    info["CFBundleIconFile"] = APP_NAME
-    info["SUEnableAutomaticChecks"] = False
-    info["GhosttyCommit"] = commit_sha
-    info.pop("CFBundleIconName", None)
-    info.pop("NSDockTilePlugIn", None)
-    info.pop("SUPublicEDKey", None)
-
-    for service in info.get("NSServices", []):
-        menu_item = service.get("NSMenuItem")
-        if isinstance(menu_item, dict) and isinstance(menu_item.get("default"), str):
-            menu_item["default"] = menu_item["default"].replace("Ghostty", APP_NAME)
-
-    with plist_path.open("wb") as fh:
-        plistlib.dump(info, fh, fmt=plistlib.FMT_XML)
+    if info.get("CFBundleIdentifier") != BUNDLE_ID:
+        raise RuntimeError(f"Unexpected CFBundleIdentifier: {info.get('CFBundleIdentifier')}")
+    if info.get("SUEnableAutomaticChecks") is not False:
+        raise RuntimeError("SUEnableAutomaticChecks must be false in Casper.app")
 
 
-def sign_and_verify_bundle(
-    app_path: Path,
-    entitlements: Path,
-    *,
-    identity: str,
-    expected_team_id: str,
-    allow_adhoc: bool,
-) -> None:
-    sign_identity = identity if identity else "-"
+def sign_and_verify_bundle(app_path: Path, spec: SigningSpec) -> None:
+    sign_identity = spec.identity or "-"
     sign_cmd = [
         "codesign",
         "--force",
         "--sign",
         sign_identity,
         "--entitlements",
-        str(entitlements),
+        str(spec.entitlements),
         "--timestamp=none",
     ]
     if sign_identity != "-":
@@ -218,25 +256,8 @@ def sign_and_verify_bundle(
 
     run(sign_cmd)
     run(["codesign", "--verify", "--deep", "--strict", "--verbose=1", str(app_path)], capture=True)
-
-    _, actual_team = read_codesign_metadata(app_path)
-    if expected_team_id:
-        if actual_team != expected_team_id:
-            raise RuntimeError(
-                f"Expected TeamIdentifier={expected_team_id}, got '{actual_team}'"
-            )
-    elif (not actual_team or actual_team == "not set") and not allow_adhoc:
-        raise RuntimeError(
-            "Refusing to install ad-hoc signed Casper.app "
-            "(pass CASPER_TEAM_ID=<TEAM_ID> or CASPER_ALLOW_ADHOC=1)"
-        )
-
-    with (app_path / "Contents" / "Info.plist").open("rb") as fh:
-        info = plistlib.load(fh)
-    if info.get("CFBundleIdentifier") != BUNDLE_ID:
-        raise RuntimeError(f"Unexpected CFBundleIdentifier: {info.get('CFBundleIdentifier')}")
-    if info.get("SUEnableAutomaticChecks") is not False:
-        raise RuntimeError("SUEnableAutomaticChecks must be false in Casper.app")
+    verify_codesign_identity(app_path, spec)
+    verify_bundle_plist(app_path)
 
 
 def is_casper_running() -> bool:
@@ -260,6 +281,27 @@ def quit_running_casper() -> None:
         time.sleep(0.25)
 
 
+def swap_staged_bundle(staging: Path, dest_app: Path, backup: Path) -> None:
+    moved_old = False
+    try:
+        if dest_app.exists():
+            dest_app.rename(backup)
+            moved_old = True
+        staging.rename(dest_app)
+    except Exception:
+        if moved_old and backup.exists():
+            backup.rename(dest_app)
+        raise
+    finally:
+        if backup.exists() and dest_app.exists():
+            shutil.rmtree(backup, ignore_errors=True)
+
+
+def register_with_launch_services(app_path: Path) -> None:
+    if LSREGISTER_PATH.is_file():
+        subprocess.run([str(LSREGISTER_PATH), "-f", str(app_path)], capture_output=True)
+
+
 def atomic_install_app(built_casper: Path, dest_app: Path, *, relaunch: bool) -> None:
     pid = os.getpid()
     staging = dest_app.parent / f".{APP_NAME}.app.staging.{pid}"
@@ -269,34 +311,15 @@ def atomic_install_app(built_casper: Path, dest_app: Path, *, relaunch: bool) ->
     try:
         run(["ditto", str(built_casper), str(staging)])
         run(["codesign", "--verify", "--deep", "--strict", str(staging)], capture=True)
-
         if was_running:
             quit_running_casper()
-
-        moved_old = False
-        try:
-            if dest_app.exists():
-                dest_app.rename(backup)
-                moved_old = True
-            staging.rename(dest_app)
-        except Exception:
-            if moved_old and backup.exists() and not dest_app.exists():
-                backup.rename(dest_app)
-            raise
-        finally:
-            if backup.exists() and dest_app.exists():
-                shutil.rmtree(backup, ignore_errors=True)
+        swap_staged_bundle(staging, dest_app, backup)
     finally:
         if staging.exists():
             shutil.rmtree(staging, ignore_errors=True)
 
     run(["codesign", "--verify", "--deep", "--strict", str(dest_app)], capture=True)
-    lsregister = Path(
-        "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
-        "LaunchServices.framework/Support/lsregister"
-    )
-    if lsregister.is_file():
-        subprocess.run([str(lsregister), "-f", str(dest_app)], capture_output=True)
+    register_with_launch_services(dest_app)
     if relaunch or was_running:
         run(["open", "-a", str(dest_app)])
 
@@ -372,7 +395,12 @@ def main(argv: list[str]) -> int:
         )
 
     out_casper = repo_root / "macos" / "build" / args.configuration / f"{APP_NAME}.app"
-    entitlements = repo_root / "macos" / "GhosttyReleaseLocal.entitlements"
+    spec = SigningSpec(
+        entitlements=repo_root / "macos" / "GhosttyReleaseLocal.entitlements",
+        identity=authority if args.team_id else "-",
+        expected_team_id=args.team_id,
+        allow_adhoc=args.allow_adhoc,
+    )
     icon_png = repo_root / "macos" / "Casper" / "CasperIcon.png"
 
     with tempfile.TemporaryDirectory(prefix="casper-icns-") as tmpdir:
@@ -380,13 +408,7 @@ def main(argv: list[str]) -> int:
         generate_icns(icon_png, icns_path)
         stamp_casper_bundle(built_ghostty, out_casper, icns_path, git_commit_sha(repo_root))
 
-    sign_and_verify_bundle(
-        out_casper,
-        entitlements,
-        identity=authority if args.team_id else "-",
-        expected_team_id=args.team_id,
-        allow_adhoc=args.allow_adhoc,
-    )
+    sign_and_verify_bundle(out_casper, spec)
     print(f"==> Verified signed bundle: {out_casper} (TeamIdentifier={resolved_team or 'adhoc'})")
 
     if args.build_only:

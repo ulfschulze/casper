@@ -53,32 +53,17 @@ struct UntrustedURLTests {
     }
 
     @Test
-    func allowsAbsoluteSchemeLessPaths() throws {
+    func allowsAbsoluteSchemeLessPathsAndFileFragments() throws {
         let directory = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "document.txt")
-        try "safe".write(to: file, atomically: true, encoding: .utf8)
 
-        guard case .allow(let result) = UntrustedURL(file.path).decision else {
-            Issue.record("expected absolute local path to be allowed")
-            return
-        }
-        #expect(result == file.standardizedFileURL.resolvingSymlinksInPath())
-    }
+        let plain = directory.appending(path: "document.txt")
+        try "safe".write(to: plain, atomically: true, encoding: .utf8)
+        assertAllowsLocalTarget(plain.path, expected: plain)
 
-    @Test
-    func allowsFileURLsWithLineFragmentsAndSpaces() throws {
-        let directory = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let file = directory.appending(path: "my notes.md")
-        try "# hello\n".write(to: file, atomically: true, encoding: .utf8)
-
-        let withFragment = file.absoluteString + "#L10-L20"
-        guard case .allow(let result) = UntrustedURL(withFragment).decision else {
-            Issue.record("expected file URL with fragment to be allowed")
-            return
-        }
-        #expect(result == file.standardizedFileURL.resolvingSymlinksInPath())
+        let spaced = directory.appending(path: "my notes.md")
+        try "# hello\n".write(to: spaced, atomically: true, encoding: .utf8)
+        assertAllowsLocalTarget(spaced.absoluteString + "#L10-L20", expected: spaced)
     }
 
     @Test(arguments: ["payload.command", "payload.tool", "payload.sh", "payload.workflow"])
@@ -129,6 +114,14 @@ struct UntrustedURLTests {
     func previewEscapesBidirectionalControls() {
         let value = "https://example.com/a\u{202E}b"
         #expect(UntrustedURL(value).displayString == "https://example.com/a\\u{202E}b")
+    }
+
+    private func assertAllowsLocalTarget(_ raw: String, expected: URL) {
+        guard case .allow(let result) = UntrustedURL(raw).decision else {
+            Issue.record("expected local target to be allowed: \(raw)")
+            return
+        }
+        #expect(result == expected.standardizedFileURL.resolvingSymlinksInPath())
     }
 
     private func makeTemporaryDirectory() throws -> URL {

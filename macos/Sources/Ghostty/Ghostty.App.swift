@@ -810,10 +810,6 @@ extension Ghostty {
         ) -> Bool {
             let action = Ghostty.Action.OpenURL(c: v)
 
-            if CasperActionDispatcher.handleIfActionURL(action.url) {
-                return true
-            }
-
             // OSC 8 targets are producer-controlled terminal output. Keep them
             // out of the unrestricted generic opener so unsafe local files and
             // deceptive targets cannot reach Launch Services directly.
@@ -871,6 +867,7 @@ extension Ghostty {
         }
 
         private static func openUntrustedURL(_ value: String) -> Bool {
+            if CasperActionDispatcher.handleIfActionURL(value) { return true }
             let target = UntrustedURL(value)
             switch target.decision {
             case .allow(let url):
