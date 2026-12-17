@@ -17,13 +17,12 @@ struct CasperHoverPresentationTests {
 
         let runMulti = CasperHoverPresentation.resolve(
             url: "casper-run://?cmd=echo%20one%0Aecho%20two",
-            isQuickLookActive: false,
-            mouseCaptured: true
+            isQuickLookActive: false
         )
         #expect(runMulti.kind == .runCommand(isMultiline: true))
         #expect(runMulti.eyebrow == "RUN MULTILINE IN NEW WINDOW")
         #expect(runMulti.detail == "echo one ⏎ echo two")
-        #expect(runMulti.shortcut == "⇧\u{2009}⌘ Click")
+        #expect(runMulti.shortcut == "⌘ Click")
 
         let copy = CasperHoverPresentation.resolve(
             url: "casper-copy://?text=swift%20test",
@@ -78,7 +77,7 @@ struct CasperHoverPresentationTests {
     }
 
     @Test
-    func classifiesQuickLookAndOpenWithMouseCaptureAwareness() throws {
+    func classifiesQuickLookAndOpen() throws {
         let tempFile = FileManager.default.temporaryDirectory
             .appendingPathComponent("casper-hover-\(UUID().uuidString).txt")
         try "hello".write(to: tempFile, atomically: true, encoding: .utf8)
@@ -86,25 +85,15 @@ struct CasperHoverPresentationTests {
 
         let quickLook = CasperHoverPresentation.resolve(
             url: tempFile.absoluteString,
-            isQuickLookActive: true,
-            mouseCaptured: false
+            isQuickLookActive: true
         )
         #expect(quickLook.kind == .quickLook)
         #expect(quickLook.eyebrow == "QUICKLOOK")
         #expect(quickLook.shortcut == "⌥\u{2009}⌘ Click")
 
-        let quickLookCaptured = CasperHoverPresentation.resolve(
-            url: tempFile.absoluteString,
-            isQuickLookActive: true,
-            mouseCaptured: true
-        )
-        #expect(quickLookCaptured.kind == .quickLook)
-        #expect(quickLookCaptured.shortcut == "⇧\u{2009}⌥\u{2009}⌘ Click")
-
         let openDir = CasperHoverPresentation.resolve(
             url: FileManager.default.temporaryDirectory.absoluteString,
-            isQuickLookActive: true,
-            mouseCaptured: false
+            isQuickLookActive: true
         )
         #expect(openDir.kind == .open)
         #expect(openDir.eyebrow == "OPEN")

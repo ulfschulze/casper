@@ -11,7 +11,10 @@ enum CasperQuickLookPolicy {
         mouseCaptured: Bool = false
     ) -> Bool {
         let relevant = flags.intersection([.command, .option, .control, .shift])
-        return relevant == (mouseCaptured ? capturedPreviewModifiers : previewModifiers)
+        if mouseCaptured {
+            return relevant == previewModifiers || relevant == capturedPreviewModifiers
+        }
+        return relevant == previewModifiers
     }
 
     static func shouldPreview(
@@ -41,13 +44,39 @@ enum CasperQuickLookPolicy {
         return canonical
     }
 
-    /// Strips `.option` on the QuickLook chord so Ghostty's core (which checks exact `Cmd`
-    /// equality, or `Shift+Cmd` under mouse capture) resolves both OSC 8 and bare links.
+    /// Rewrites Casper's link chords for Ghostty's core mouse handler: strips `.option`
+    /// for QuickLook, and injects `.shift` on `⌘` / `⌥⌘` under mouse capture (since SGR
+    /// mouse reporting never encodes Command) so link hover and click bypass TUI capture.
     static func coreLinkMouseFlags(
         from flags: NSEvent.ModifierFlags,
         mouseCaptured: Bool = false
     ) -> NSEvent.ModifierFlags {
-        isQuickLookModifiers(flags, mouseCaptured: mouseCaptured) ? flags.subtracting(.option) : flags
+        let relevant = flags.intersection([.command, .option, .control, .shift])
+        if mouseCaptured {
+            switch relevant {
+            case [.command]:
+                return flags.union(.shift)
+            case previewModifiers:
+                return flags.subtracting(.option).union(.shift)
+            case capturedPreviewModifiers:
+                return flags.subtracting(.option)
+            default:
+                return flags
+            }
+        }
+        return relevant == previewModifiers ? flags.subtracting(.option) : flags
+    }
+
+    /// Keeps left-click ownership latched to the press decision so chord changes mid-click
+    /// cannot split press and release between Casper and a mouse-capturing TUI.
+    static func resolvedCoreLinkMouseFlags(
+        from flags: NSEvent.ModifierFlags,
+        mouseCaptured: Bool,
+        leftPressBypassedCapture: Bool?
+    ) -> NSEvent.ModifierFlags {
+        let coreFlags = coreLinkMouseFlags(from: flags, mouseCaptured: mouseCaptured)
+        guard mouseCaptured, let bypassed = leftPressBypassedCapture else { return coreFlags }
+        return bypassed ? coreFlags.union(.shift) : flags
     }
 }
 
@@ -215,10 +244,12 @@ extension Ghostty.SurfaceView {
             mouseCaptured: captured
         )
         guard let surfaceModel else { return }
-        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
-            from: modifierFlags,
-            mouseCaptured: captured
-        )
+        let coreFlags = casperCoreFlags(from: modifierFlags, mouseCaptured: captured)
+        if captured, hoverUrl != nil, !coreFlags.contains(.shift), NSEvent.pressedMouseButtons == 0 {
+            // Core skips link refresh under capture without shift, so it never clears stale hover itself.
+            casperResendMousePos(pos, coreFlags: coreFlags)
+            return
+        }
         let mouseEvent = Ghostty.Input.MousePosEvent(
             x: pos.x,
             y: frame.height - pos.y,
@@ -227,21 +258,30 @@ extension Ghostty.SurfaceView {
         surfaceModel.sendMousePos(mouseEvent)
     }
 
+    func casperSendRawMousePos(_ pos: CGPoint, modifierFlags: NSEvent.ModifierFlags) {
+        guard let surfaceModel else { return }
+        surfaceModel.sendMousePos(.init(
+            x: pos.x,
+            y: frame.height - pos.y,
+            mods: .init(nsFlags: modifierFlags)
+        ))
+    }
+
     func casperHandleLeftMouseDown(_ event: NSEvent) {
         casperAttention = nil
         guard let surface = self.surface else { return }
         let captured = surfaceModel?.mouseCaptured ?? false
-        if CasperQuickLookPolicy.isQuickLookModifiers(event.modifierFlags, mouseCaptured: captured) {
-            let pos = convert(event.locationInWindow, from: nil)
-            if hoverUrl == nil {
-                casperForceLinkRefresh(at: pos, modifierFlags: event.modifierFlags, mouseCaptured: captured)
-            } else {
-                casperSendMousePos(pos, modifierFlags: event.modifierFlags)
-            }
-        }
         let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
             from: event.modifierFlags,
             mouseCaptured: captured
+        )
+        let bypassesCapture = captured && coreFlags != event.modifierFlags
+        casperLeftPressBypassedCapture = captured ? bypassesCapture : nil
+        casperPrepareLeftMouseDown(
+            event: event,
+            captured: captured,
+            bypassesCapture: bypassesCapture,
+            coreFlags: coreFlags
         )
         let mods = Ghostty.ghosttyMods(coreFlags)
         ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, mods)
@@ -250,10 +290,8 @@ extension Ghostty.SurfaceView {
     func casperHandleLeftMouseUp(_ event: NSEvent) {
         guard let surface = self.surface else { return }
         let captured = surfaceModel?.mouseCaptured ?? false
-        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
-            from: event.modifierFlags,
-            mouseCaptured: captured
-        )
+        let coreFlags = casperCoreFlags(from: event.modifierFlags, mouseCaptured: captured)
+        defer { casperLeftPressBypassedCapture = nil }
         let mods = Ghostty.ghosttyMods(coreFlags)
         let controller = BaseTerminalController.controller(owning: self)
         CasperQuickLookController.withClickContext(
@@ -267,15 +305,70 @@ extension Ghostty.SurfaceView {
 
     func casperSyncQuickLookModifiers(_ flags: NSEvent.ModifierFlags) {
         let captured = surfaceModel?.mouseCaptured ?? false
-        let active = CasperQuickLookPolicy.isQuickLookModifiers(flags, mouseCaptured: captured)
-        casperQuickLookModifierActive = active
-        guard active,
-              mouseOverSurface,
+        casperQuickLookModifierActive = CasperQuickLookPolicy.isQuickLookModifiers(
+            flags,
+            mouseCaptured: captured
+        )
+        guard mouseOverSurface,
               NSEvent.pressedMouseButtons == 0,
               let pos = mouseLocationInSurface else {
             return
         }
-        casperForceLinkRefresh(at: pos, modifierFlags: flags, mouseCaptured: captured)
+        let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(from: flags, mouseCaptured: captured)
+        if coreFlags != flags {
+            casperForceLinkRefresh(at: pos, modifierFlags: flags, mouseCaptured: captured)
+        }
+    }
+
+    func casperSendMouseScroll(_ event: Ghostty.Input.MouseScrollEvent, modifierFlags: NSEvent.ModifierFlags) {
+        guard let surfaceModel else { return }
+        let captured = surfaceModel.mouseCaptured
+        guard captured,
+              NSEvent.pressedMouseButtons == 0,
+              let pos = mouseLocationInSurface,
+              CasperQuickLookPolicy.coreLinkMouseFlags(from: modifierFlags, mouseCaptured: captured) != modifierFlags
+        else {
+            surfaceModel.sendMouseScroll(event)
+            return
+        }
+        // Core reports scroll with its last mouse mods; hide synthesized shift from the TUI.
+        casperResendMousePos(pos, coreFlags: modifierFlags)
+        surfaceModel.sendMouseScroll(event)
+        casperForceLinkRefresh(at: pos, modifierFlags: modifierFlags, mouseCaptured: captured)
+    }
+
+    private func casperPrepareLeftMouseDown(
+        event: NSEvent,
+        captured: Bool,
+        bypassesCapture: Bool,
+        coreFlags: NSEvent.ModifierFlags
+    ) {
+        if bypassesCapture, !event.modifierFlags.contains(.shift) {
+            // A zero-delta scroll drops any active selection unreported so core does not shift-extend it.
+            surfaceModel?.sendMouseScroll(.init(x: 0, y: 0, mods: .init(precision: false, momentum: .none)))
+        }
+        let pos = convert(event.locationInWindow, from: nil)
+        if coreFlags != event.modifierFlags {
+            if hoverUrl == nil {
+                casperForceLinkRefresh(at: pos, modifierFlags: event.modifierFlags, mouseCaptured: captured)
+            } else {
+                casperSendMousePos(pos, modifierFlags: event.modifierFlags)
+            }
+        } else if captured, hoverUrl != nil, !coreFlags.contains(.shift) {
+            // Clear stale hover before a plain press so (-1, -1) never reaches the TUI mid-drag.
+            casperResendMousePos(pos, coreFlags: coreFlags)
+        }
+    }
+
+    private func casperCoreFlags(
+        from flags: NSEvent.ModifierFlags,
+        mouseCaptured: Bool
+    ) -> NSEvent.ModifierFlags {
+        CasperQuickLookPolicy.resolvedCoreLinkMouseFlags(
+            from: flags,
+            mouseCaptured: mouseCaptured,
+            leftPressBypassedCapture: casperLeftPressBypassedCapture
+        )
     }
 
     private func casperForceLinkRefresh(
@@ -283,11 +376,15 @@ extension Ghostty.SurfaceView {
         modifierFlags: NSEvent.ModifierFlags,
         mouseCaptured: Bool
     ) {
-        guard let surfaceModel else { return }
         let coreFlags = CasperQuickLookPolicy.coreLinkMouseFlags(
             from: modifierFlags,
             mouseCaptured: mouseCaptured
         )
+        casperResendMousePos(pos, coreFlags: coreFlags)
+    }
+
+    private func casperResendMousePos(_ pos: CGPoint, coreFlags: NSEvent.ModifierFlags) {
+        guard let surfaceModel else { return }
         // Reset core cursor_pos (<1px dedup in embedded.zig) and cached link_point before re-sending.
         surfaceModel.sendMousePos(.init(x: -1, y: -1, mods: .init(nsFlags: coreFlags)))
         surfaceModel.sendMousePos(.init(x: pos.x, y: frame.height - pos.y, mods: .init(nsFlags: coreFlags)))

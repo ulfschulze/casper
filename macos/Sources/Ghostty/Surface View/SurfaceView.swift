@@ -139,8 +139,7 @@ extension Ghostty {
                         URLHoverBanner(
                             url: url,
                             workingDirectory: surfaceView.pwd,
-                            isQuickLookActive: surfaceView.casperQuickLookModifierActive,
-                            mouseCaptured: surfaceView.surfaceModel?.mouseCaptured ?? false
+                            isQuickLookActive: surfaceView.casperQuickLookModifierActive
                         )
                     }
 

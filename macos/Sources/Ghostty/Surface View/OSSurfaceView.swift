@@ -57,6 +57,8 @@ extension Ghostty {
 
         @Published var casperAttention: CasperAttentionKind?
         @Published var casperQuickLookModifierActive: Bool = false
+        /// Whether the left press in progress bypassed mouse capture; nil when none is active.
+        var casperLeftPressBypassedCapture: Bool?
 
         var surface: ghostty_surface_t? {
             nil

@@ -75,17 +75,77 @@ struct CasperQuickLookPolicyTests {
     }
 
     @Test
-    func preservesOptionWhenMouseCapturedUnlessShiftBypassHeld() {
+    func bypassesMouseCaptureForCommandAndOptionCommandChordsWithoutAffectingPlainOrOtherTuiClicks() {
+        #expect(
+            CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command], mouseCaptured: true)
+                == [.command, .shift]
+        )
         #expect(
             CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option], mouseCaptured: true)
-                == [.command, .option]
+                == [.command, .shift]
         )
         #expect(
             CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .option, .shift], mouseCaptured: true)
                 == [.command, .shift]
         )
-        #expect(!CasperQuickLookPolicy.isQuickLookModifiers([.command, .option], mouseCaptured: true))
+        #expect(
+            CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .shift], mouseCaptured: true)
+                == [.command, .shift]
+        )
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [], mouseCaptured: true) == [])
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.option], mouseCaptured: true) == [.option])
+        #expect(CasperQuickLookPolicy.coreLinkMouseFlags(from: [.control], mouseCaptured: true) == [.control])
+        #expect(
+            CasperQuickLookPolicy.coreLinkMouseFlags(from: [.command, .control], mouseCaptured: true)
+                == [.command, .control]
+        )
+        #expect(CasperQuickLookPolicy.isQuickLookModifiers([.command, .option], mouseCaptured: true))
         #expect(CasperQuickLookPolicy.isQuickLookModifiers([.command, .option, .shift], mouseCaptured: true))
+        #expect(!CasperQuickLookPolicy.isQuickLookModifiers([.command], mouseCaptured: true))
+    }
+
+    @Test
+    func latchesLeftClickBypassDecisionAcrossChordChangesMidGesture() {
+        // Plain press in captured TUI followed by Cmd added mid-drag stays raw so release reaches the TUI.
+        #expect(
+            CasperQuickLookPolicy.resolvedCoreLinkMouseFlags(
+                from: [.command],
+                mouseCaptured: true,
+                leftPressBypassedCapture: false
+            ) == [.command]
+        )
+        #expect(
+            CasperQuickLookPolicy.resolvedCoreLinkMouseFlags(
+                from: [.command, .option],
+                mouseCaptured: true,
+                leftPressBypassedCapture: false
+            ) == [.command, .option]
+        )
+
+        // Cmd press in captured TUI followed by Cmd released before mouse-up retains Shift bypass.
+        #expect(
+            CasperQuickLookPolicy.resolvedCoreLinkMouseFlags(
+                from: [],
+                mouseCaptured: true,
+                leftPressBypassedCapture: true
+            ) == [.shift]
+        )
+        #expect(
+            CasperQuickLookPolicy.resolvedCoreLinkMouseFlags(
+                from: [.command],
+                mouseCaptured: true,
+                leftPressBypassedCapture: true
+            ) == [.command, .shift]
+        )
+
+        // Outside mouse capture, latching does not alter modifier rewriting.
+        #expect(
+            CasperQuickLookPolicy.resolvedCoreLinkMouseFlags(
+                from: [.command, .option],
+                mouseCaptured: false,
+                leftPressBypassedCapture: false
+            ) == [.command]
+        )
     }
 
     @Test @MainActor

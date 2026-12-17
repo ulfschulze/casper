@@ -6,7 +6,6 @@ struct URLHoverBanner: View {
     let url: String
     var workingDirectory: String?
     var isQuickLookActive: Bool = false
-    var mouseCaptured: Bool = false
     var reduceTransparencyOverride: Bool?
 
     private func tint(for presentation: CasperHoverPresentation) -> CasperPhosphorTint {
@@ -31,8 +30,7 @@ struct URLHoverBanner: View {
         let presentation = CasperHoverPresentation.resolve(
             url: url,
             workingDirectory: workingDirectory,
-            isQuickLookActive: isQuickLookActive,
-            mouseCaptured: mouseCaptured
+            isQuickLookActive: isQuickLookActive
         )
 
         ZStack(alignment: .bottom) {

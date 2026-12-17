@@ -933,6 +933,7 @@ extension Ghostty {
             // suppress it so we don't emit a release without a press.
             if suppressNextLeftMouseUp {
                 suppressNextLeftMouseUp = false
+                casperLeftPressBypassedCapture = nil
                 return
             }
 
@@ -1055,16 +1056,18 @@ extension Ghostty {
         }
 
         override func rightMouseDragged(with event: NSEvent) {
-            self.mouseMoved(with: event)
+            let pos = self.convert(event.locationInWindow, from: nil)
+            mouseLocationInSurface = pos
+            casperSendRawMousePos(pos, modifierFlags: event.modifierFlags)
         }
 
         override func otherMouseDragged(with event: NSEvent) {
-            self.mouseMoved(with: event)
+            let pos = self.convert(event.locationInWindow, from: nil)
+            mouseLocationInSurface = pos
+            casperSendRawMousePos(pos, modifierFlags: event.modifierFlags)
         }
 
         override func scrollWheel(with event: NSEvent) {
-            guard let surfaceModel else { return }
-
             var x = event.scrollingDeltaX
             var y = event.scrollingDeltaY
             let precision = event.hasPreciseScrollingDeltas
@@ -1082,7 +1085,7 @@ extension Ghostty {
                 y: y,
                 mods: .init(precision: precision, momentum: .init(event.momentumPhase))
             )
-            surfaceModel.sendMouseScroll(scrollEvent)
+            casperSendMouseScroll(scrollEvent, modifierFlags: event.modifierFlags)
         }
 
         override func pressureChange(with event: NSEvent) {

@@ -21,11 +21,10 @@ struct CasperHoverPresentation: Equatable, Sendable {
     static func resolve(
         url: String,
         workingDirectory: String? = nil,
-        isQuickLookActive: Bool,
-        mouseCaptured: Bool = false
+        isQuickLookActive: Bool
     ) -> CasperHoverPresentation {
         if let actionResult = CasperActionURL.parse(url) {
-            return resolveAction(actionResult, mouseCaptured: mouseCaptured)
+            return resolveAction(actionResult)
         }
 
         let effectiveTarget = resolveRelativePathIfPresent(url, workingDirectory: workingDirectory) ?? url
@@ -44,7 +43,7 @@ struct CasperHoverPresentation: Equatable, Sendable {
                 kind: .confirm,
                 eyebrow: "CONFIRM LINK",
                 detail: target.displayString,
-                shortcut: mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
+                shortcut: "⌘ Click"
             )
 
         case .allow(let resolved):
@@ -53,14 +52,14 @@ struct CasperHoverPresentation: Equatable, Sendable {
                     kind: .quickLook,
                     eyebrow: "QUICKLOOK",
                     detail: target.displayString,
-                    shortcut: mouseCaptured ? "⇧\u{2009}⌥\u{2009}⌘ Click" : "⌥\u{2009}⌘ Click"
+                    shortcut: "⌥\u{2009}⌘ Click"
                 )
             }
             return CasperHoverPresentation(
                 kind: .open,
                 eyebrow: "OPEN",
                 detail: target.displayString,
-                shortcut: mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
+                shortcut: "⌘ Click"
             )
         }
     }
@@ -100,10 +99,8 @@ struct CasperHoverPresentation: Equatable, Sendable {
     }
 
     private static func resolveAction(
-        _ result: Result<CasperActionURL, CasperActionURL.ParseError>,
-        mouseCaptured: Bool
+        _ result: Result<CasperActionURL, CasperActionURL.ParseError>
     ) -> CasperHoverPresentation {
-        let clickShortcut = mouseCaptured ? "⇧\u{2009}⌘ Click" : "⌘ Click"
         switch result {
         case .success(let action):
             switch action {
@@ -113,14 +110,14 @@ struct CasperHoverPresentation: Equatable, Sendable {
                     kind: .runCommand(isMultiline: isMultiline),
                     eyebrow: isMultiline ? "RUN MULTILINE IN NEW WINDOW" : "RUN IN NEW WINDOW",
                     detail: action.hoverDetail,
-                    shortcut: clickShortcut
+                    shortcut: "⌘ Click"
                 )
             case .copyText:
                 return CasperHoverPresentation(
                     kind: .copyText,
                     eyebrow: "COPY",
                     detail: action.hoverDetail,
-                    shortcut: clickShortcut
+                    shortcut: "⌘ Click"
                 )
             }
 
