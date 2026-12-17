@@ -71,6 +71,26 @@ struct CRTCasperBadgeView: View {
         var showsPowerLED: Bool {
             self == .palette
         }
+
+        var ghostLineWidth: CGFloat {
+            switch self {
+            case .compact: 0.90
+            case .toast: 1.15
+            case .palette: 1.50
+            }
+        }
+
+        var ghostGlowRadius: CGFloat {
+            switch self {
+            case .compact: 0.65
+            case .toast: 1.2
+            case .palette: 2.2
+            }
+        }
+
+        var ghostGlowOpacity: Double {
+            self == .compact ? 0.45 : 0.70
+        }
     }
 
     let mood: Mood
@@ -186,28 +206,16 @@ struct CRTCasperBadgeView: View {
 
     private func drawGhost(in ctx: inout GraphicsContext, screen: CGRect) {
         let color = phosphorColor
-        let lineWidth: CGFloat = switch size {
-        case .compact: 0.90
-        case .toast: 1.15
-        case .palette: 1.50
-        }
-        let glowRadius: CGFloat = switch size {
-        case .compact: 0.65
-        case .toast: 1.2
-        case .palette: 2.2
-        }
-        let glowOpacity: Double = size == .compact ? 0.45 : 0.70
-
         ctx.drawLayer { layer in
             if mood != .idle {
-                layer.addFilter(.shadow(color: color.opacity(glowOpacity), radius: glowRadius))
+                layer.addFilter(.shadow(color: color.opacity(size.ghostGlowOpacity), radius: size.ghostGlowRadius))
             }
             let body = ghostSilhouette(in: screen)
             layer.fill(body, with: .color(color.opacity(mood == .idle ? 0.10 : 0.15)))
             layer.stroke(
                 body,
                 with: .color(color),
-                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+                style: StrokeStyle(lineWidth: size.ghostLineWidth, lineCap: .round, lineJoin: .round)
             )
             drawGhostFace(in: &layer, screen: screen, color: color)
             if mood == .done && size == .palette {
