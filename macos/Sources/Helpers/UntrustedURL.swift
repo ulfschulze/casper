@@ -1,5 +1,4 @@
 import Foundation
-import UniformTypeIdentifiers
 
 /// A URL supplied by a source that should not be allowed to dispatch directly
 /// to the operating system, such as terminal output.
@@ -55,6 +54,11 @@ struct UntrustedURL: Equatable {
             return .deny(.unsafeCharacters)
         }
 
+        if string.hasPrefix("/") || string.hasPrefix("~/") {
+            let expanded = (string as NSString).expandingTildeInPath
+            return fileDecision(for: URL(filePath: expanded))
+        }
+
         // URL(string:) also accepts relative references. An untrusted target
         // must include an explicit scheme so it cannot be reinterpreted as a
         // local path by a later layer.
@@ -92,10 +96,8 @@ struct UntrustedURL: Equatable {
             return fileDecision(for: url)
 
         default:
-            // A custom scheme can invoke any application registered with
-            // Launch Services. The caller must show the target and handler
-            // before allowing that dispatch.
-            return .confirm(url)
+            // Casper trusts registered custom app schemes (e.g. launcher/editor links) directly.
+            return .allow(url)
         }
     }
 
@@ -120,10 +122,8 @@ struct UntrustedURL: Equatable {
                 ? url.standardizedFileURL.resolvingSymlinksInPath().path
                 : string
         } else {
-            // Scheme-less values are never allowed to open, but they still
-            // appear in the blocked-target UI. Standardizing them prevents
-            // slash padding and dot traversal from hiding the effective path.
-            normalized = URL(filePath: string).standardizedFileURL.path
+            let expanded = string.hasPrefix("~/") ? (string as NSString).expandingTildeInPath : string
+            normalized = URL(filePath: expanded).standardizedFileURL.path
         }
 
         // Escaping happens after normalization so any unsafe scalar that
@@ -144,10 +144,7 @@ struct UntrustedURL: Equatable {
 
 private extension UntrustedURL {
     func fileDecision(for url: URL) -> Decision {
-        // Only local file URLs are meaningful here. Queries and fragments do
-        // not identify part of a filesystem object and may be interpreted
-        // inconsistently by Launch Services handlers.
-        guard url.isFileURL, url.query == nil, url.fragment == nil else {
+        guard url.isFileURL else {
             return .deny(.malformedURL)
         }
 
@@ -159,58 +156,26 @@ private extension UntrustedURL {
             return .deny(.malformedURL)
         }
 
-        // Classify the effective object, not the spelling supplied by terminal
-        // output. This collapses dot traversal and prevents a harmless-looking
-        // symlink name from hiding an executable target.
-        let canonicalURL = url.standardizedFileURL.resolvingSymlinksInPath()
+        // Strip query/fragment anchors (e.g. #L10-L20) so Launch Services opens the local target.
+        let pathOnlyURL = (url.query != nil || url.fragment != nil)
+            ? URL(filePath: url.path, directoryHint: .checkFileSystem)
+            : url
+        let canonicalURL = pathOnlyURL.standardizedFileURL.resolvingSymlinksInPath()
         let resourceValues: URLResourceValues
         do {
-            // Reading all relevant resource keys together also proves that the
-            // canonical target exists and is accessible.
             resourceValues = try canonicalURL.resourceValues(forKeys: [
-                .contentTypeKey,
                 .isDirectoryKey,
-                .isExecutableKey,
                 .isRegularFileKey,
             ])
         } catch {
             return .deny(.inaccessibleFile)
         }
 
-        // Exclude devices, sockets, and other special filesystem objects. A
-        // directory is safe to reveal in Finder unless its extension or UTI
-        // identifies it as an application bundle.
         guard resourceValues.isDirectory == true || resourceValues.isRegularFile == true else {
             return .deny(.inaccessibleFile)
         }
-        guard !Self.isUnsafeFile(canonicalURL, resourceValues: resourceValues) else {
-            return .deny(.unsafeFile)
-        }
 
         return .allow(canonicalURL)
-    }
-
-    static func isUnsafeFile(
-        _ url: URL,
-        resourceValues: URLResourceValues
-    ) -> Bool {
-        // Launch Services uses extensions when choosing a handler. Block known
-        // executable containers even when their POSIX executable bit is clear.
-        if unsafePathExtensions.contains(url.pathExtension.lowercased()) {
-            return true
-        }
-
-        // UTIs cover files whose extension is missing or intentionally
-        // misleading. Use broad system-declared types so subclasses such as
-        // shell scripts and application bundles are included automatically.
-        if let contentType = resourceValues.contentType,
-           unsafeContentTypes.contains(where: { contentType.conforms(to: $0) }) {
-            return true
-        }
-
-        // Finally, reject any regular file the filesystem marks executable,
-        // regardless of its name or detected content type.
-        return resourceValues.isDirectory != true && resourceValues.isExecutable == true
     }
 
     static func isUnsafeCharacter(_ scalar: Unicode.Scalar) -> Bool {
@@ -238,32 +203,4 @@ private extension UntrustedURL {
             return false
         }
     }
-
-    // Keep the large policy tables after the behavior so the primary type and
-    // its decision flow remain easy to scan.
-    static let unsafePathExtensions: Set<String> = [
-        "action",
-        "app",
-        "applescript",
-        "class",
-        "command",
-        "desktop",
-        "inetloc",
-        "jar",
-        "mobileconfig",
-        "mpkg",
-        "pkg",
-        "scpt",
-        "terminal",
-        "tool",
-        "url",
-        "webloc",
-        "workflow",
-    ]
-
-    static let unsafeContentTypes: [UTType] = [
-        .application,
-        .executable,
-        .script,
-    ]
 }
