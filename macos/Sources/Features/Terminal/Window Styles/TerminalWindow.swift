@@ -25,6 +25,14 @@ class TerminalWindow: NSWindow {
     /// Update notification UI in titlebar
     private let updateAccessory = NSTitlebarAccessoryViewController()
 
+    /// Passive warm-amber indicator showing pending Igor decisions across all splits in this tab.
+    private lazy var tabDecisionIndicator: NSHostingView<CasperTabDecisionBadgeView> = {
+        let view = NSHostingView(rootView: CasperTabDecisionBadgeView(count: pendingDecisionCount))
+        view.translatesAutoresizingMaskIntoConstraints = false
+        view.isHidden = pendingDecisionCount == 0
+        return view
+    }()
+
     /// Visual indicator that mirrors the selected tab color.
     private lazy var tabColorIndicator: NSHostingView<TabColorIndicatorView> = {
         let view = NSHostingView(rootView: TabColorIndicatorView(tabColor: tabColor))
@@ -57,6 +65,20 @@ class TerminalWindow: NSWindow {
     /// Gets the terminal controller from the window controller.
     var terminalController: TerminalController? {
         windowController as? TerminalController
+    }
+
+    /// Total pending Igor decisions aggregated across all splits in this tab (sticky until Igor resolves them).
+    var pendingDecisionCount: Int = 0 {
+        didSet {
+            let clamped = max(0, pendingDecisionCount)
+            if clamped != pendingDecisionCount {
+                pendingDecisionCount = clamped
+                return
+            }
+            guard pendingDecisionCount != oldValue else { return }
+            tabDecisionIndicator.rootView = CasperTabDecisionBadgeView(count: pendingDecisionCount)
+            tabDecisionIndicator.isHidden = pendingDecisionCount == 0
+        }
     }
 
     /// The color assigned to this window's tab. Setting this updates the tab color indicator
@@ -161,6 +183,8 @@ class TerminalWindow: NSWindow {
         // Setup the accessory view for tabs that shows our keyboard shortcuts,
         // zoomed state, etc. Note I tried to use SwiftUI here but ran into issues
         // where buttons were not clickable on macOS 15.
+        tabDecisionIndicator.rootView = CasperTabDecisionBadgeView(count: pendingDecisionCount)
+        tabDecisionIndicator.isHidden = pendingDecisionCount == 0
         tabColorIndicator.rootView = TabColorIndicatorView(tabColor: tabColor)
 
         let stackView = NSStackView()
@@ -168,6 +192,7 @@ class TerminalWindow: NSWindow {
         stackView.setHuggingPriority(.defaultHigh, for: .horizontal)
         stackView.spacing = 4
         stackView.alignment = .centerY
+        stackView.addArrangedSubview(tabDecisionIndicator)
         stackView.addArrangedSubview(tabColorIndicator)
         stackView.addArrangedSubview(keyEquivalentLabel)
         stackView.addArrangedSubview(resetZoomTabButton)

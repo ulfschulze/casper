@@ -69,6 +69,24 @@ enum CasperTokens {
             : Color(red: 0.62, green: 0.34, blue: 0.02)
     }
 
+    static func decisionBadgeText(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 1.00, green: 0.76, blue: 0.42)
+            : Color(red: 0.44, green: 0.22, blue: 0.01)
+    }
+
+    static func decisionBadgeDot(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 1.00, green: 0.68, blue: 0.28)
+            : Color(red: 0.72, green: 0.38, blue: 0.01)
+    }
+
+    static func decisionTabBadgeFill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.24, green: 0.16, blue: 0.07)
+            : Color(red: 0.99, green: 0.94, blue: 0.85)
+    }
+
     static func errorText(_ scheme: ColorScheme) -> Color {
         scheme == .dark
             ? Color(red: 1.00, green: 0.49, blue: 0.39)

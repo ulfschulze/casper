@@ -388,7 +388,9 @@ extension Ghostty {
             ) { [weak self] event in self?.localEventHandler(event) }
 
             // Setup our surface. This will also initialize all the terminal IO.
-            let surface_cfg = baseConfig ?? SurfaceConfiguration()
+            var surface_cfg = baseConfig ?? SurfaceConfiguration()
+            surface_cfg.environmentVariables["CASPER_SURFACE_UUID"] = self.id.uuidString.lowercased()
+            surface_cfg.environmentVariables["CASPER_LAUNCH_ID"] = CasperLaunchIdentity.current
             let surface = surface_cfg.withCValue(view: self) { surface_cfg_c in
                 ghostty_surface_new(app, &surface_cfg_c)
             }

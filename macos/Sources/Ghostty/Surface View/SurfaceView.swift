@@ -22,6 +22,9 @@ extension Ghostty {
         // Observe SecureInput to detect when its enabled
         @ObservedObject private var secureInput = SecureInput.shared
 
+        // Observe sticky Igor pending decisions (separate from ephemeral casperAttention; never cleared by focus/click)
+        @ObservedObject private var pendingDecisionsStore = CasperPendingDecisionsStore.shared
+
         @EnvironmentObject private var ghostty: Ghostty.App
         @Environment(\.ghosttyLastFocusedSurface) private var lastFocusedSurface
 
@@ -33,12 +36,17 @@ extension Ghostty {
             isFocusedSurface && windowFocus
         }
 
+        private var surfacePendingDecisions: [CasperPendingDecision] {
+            pendingDecisionsStore.decisions(for: surfaceView.id)
+        }
+
         private var casperHeaderState: CasperPaneHeaderState {
             let title = CasperPaneTitle.resolve(
                 titleOverride: surfaceView.titleOverride,
                 pwd: surfaceView.pwd,
                 terminalTitle: surfaceView.title
             )
+            let pending = surfacePendingDecisions
             return CasperPaneHeaderState(
                 title: title,
                 subtitle: CasperPaneTitle.resolveSubtitle(
@@ -46,7 +54,9 @@ extension Ghostty {
                     pwd: surfaceView.pwd
                 ),
                 isFocused: isActivePane,
-                attention: surfaceView.casperAttention
+                attention: surfaceView.casperAttention,
+                pendingDecisionCount: pending.count,
+                primaryDecisionTitle: pending.last?.title
             )
         }
 
@@ -56,6 +66,10 @@ extension Ghostty {
             surfaceView.casperAttention = nil
         }
 
+        private func openPendingDecision() {
+            _ = pendingDecisionsStore.openPrimaryDecision(for: surfaceView.id)
+        }
+
         var body: some View {
             let center = NotificationCenter.default
 
@@ -63,7 +77,8 @@ extension Ghostty {
                 CasperPaneHeaderView(
                     state: casperHeaderState,
                     showDragHandle: ghostty.config.dragHandle != .never,
-                    onFocus: focusPane
+                    onFocus: focusPane,
+                    onOpenDecision: openPendingDecision
                 ) {
                     CasperHeaderDragHandle(surfaceView: surfaceView)
                 }
@@ -206,6 +221,7 @@ extension Ghostty {
             .overlay {
                 CasperPaneAttentionBorder(
                     attention: surfaceView.casperAttention,
+                    pendingDecisionCount: surfacePendingDecisions.count,
                     isFocused: isActivePane
                 )
             }

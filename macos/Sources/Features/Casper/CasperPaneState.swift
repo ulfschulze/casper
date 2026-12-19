@@ -36,17 +36,23 @@ struct CasperPaneHeaderState: Equatable, Sendable {
     let subtitle: String?
     let isFocused: Bool
     let attention: CasperAttentionKind?
+    let pendingDecisionCount: Int
+    let primaryDecisionTitle: String?
 
     init(
         title: String,
         subtitle: String? = nil,
         isFocused: Bool,
-        attention: CasperAttentionKind?
+        attention: CasperAttentionKind?,
+        pendingDecisionCount: Int = 0,
+        primaryDecisionTitle: String? = nil
     ) {
         self.title = title
         self.subtitle = subtitle
         self.isFocused = isFocused
         self.attention = attention
+        self.pendingDecisionCount = max(0, pendingDecisionCount)
+        self.primaryDecisionTitle = primaryDecisionTitle
     }
 }
 

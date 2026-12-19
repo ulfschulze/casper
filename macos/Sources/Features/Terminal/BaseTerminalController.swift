@@ -97,6 +97,9 @@ class BaseTerminalController: NSWindowController,
     /// Cancellable for aggregating bell state across all surfaces in this controller.
     private var bellStateCancellable: AnyCancellable?
 
+    /// Cancellable for aggregating sticky Igor pending decisions across all splits in this tab.
+    private var decisionBadgeCancellable: AnyCancellable?
+
     /// Cancellable for clipboard confirmation requests from surfaces in this controller.
     private var clipboardConfirmationCancellable: AnyCancellable?
 
@@ -155,6 +158,7 @@ class BaseTerminalController: NSWindowController,
 
         // Setup our bell state for the window
         setupBellNotificationPublisher()
+        setupDecisionBadgePublisher()
         setupClipboardConfirmationPublisher()
 
         // Setup our notifications for behaviors
@@ -1170,6 +1174,9 @@ class BaseTerminalController: NSWindowController,
 
         // Set our update overlay state
         updateOverlayIsVisible = defaultUpdateOverlayVisibility()
+
+        // Sync initial tab decision badge count once the window is loaded.
+        syncTabDecisionBadgeCount()
     }
 
     func defaultUpdateOverlayVisibility() -> Bool {
@@ -1705,6 +1712,30 @@ extension BaseTerminalController {
                     userInfo: [Notification.Name.terminalWindowHasBellKey: hasBell]
                 )
             }
+    }
+
+    private func setupDecisionBadgePublisher() {
+        decisionBadgeCancellable = Publishers.CombineLatest(
+            $surfaceTree,
+            CasperPendingDecisionsStore.shared.$decisionsBySurfaceID
+        )
+        .map { tree, bySurface in
+            var total = 0
+            for surface in tree {
+                total += bySurface[surface.id]?.count ?? 0
+            }
+            return total
+        }
+        .removeDuplicates()
+        .receive(on: DispatchQueue.main)
+        .sink { [weak self] count in
+            (self?.window as? TerminalWindow)?.pendingDecisionCount = count
+        }
+    }
+
+    private func syncTabDecisionBadgeCount() {
+        let count = CasperPendingDecisionsStore.shared.totalCount(for: surfaceTree.map(\.id))
+        (window as? TerminalWindow)?.pendingDecisionCount = count
     }
 
     /// Creates a publisher for values on all surfaces in this controller's tree.

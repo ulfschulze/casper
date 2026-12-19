@@ -232,6 +232,9 @@ class AppDelegate: NSObject,
         // Start our update checker.
         updateController.startUpdater()
 
+        // Observe Igor's pending-decisions projection for sticky tab/pane cues.
+        CasperPendingDecisionsStore.shared.start()
+
         // Register our service provider. This must happen after everything is initialized.
         NSApp.servicesProvider = ServiceProvider()
 
@@ -631,6 +634,20 @@ class AppDelegate: NSObject,
            tabGroup.isOverviewVisible {
             window.toggleTabOverview(nil)
             return nil
+        }
+
+        // ⌘\ opens the focused pane's pending Igor decision when one is queued.
+        if CasperDecisionShortcut.isOpenDecisionShortcut(event) {
+            let handled = MainActor.assumeIsolated {
+                guard let controller = NSApp.keyWindow?.windowController as? BaseTerminalController,
+                      let surface = controller.focusedSurface else {
+                    return false
+                }
+                return CasperPendingDecisionsStore.shared.openPrimaryDecision(for: surface.id)
+            }
+            if handled {
+                return nil
+            }
         }
 
         // If we have a main window then we don't process any of the keys

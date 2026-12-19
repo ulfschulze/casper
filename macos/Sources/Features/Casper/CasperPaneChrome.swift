@@ -6,27 +6,37 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
     let state: CasperPaneHeaderState
     let showDragHandle: Bool
     let onFocus: () -> Void
+    let onOpenDecision: (() -> Void)?
     let dragHandle: DragHandle
 
     init(
         state: CasperPaneHeaderState,
         showDragHandle: Bool = true,
         onFocus: @escaping () -> Void = {},
+        onOpenDecision: (() -> Void)? = nil,
         @ViewBuilder dragHandle: () -> DragHandle
     ) {
         self.state = state
         self.showDragHandle = showDragHandle
         self.onFocus = onFocus
+        self.onOpenDecision = onOpenDecision
         self.dragHandle = dragHandle()
     }
 
     private let headerHeight: CGFloat = 26
+
+    private var hasPendingDecision: Bool {
+        state.pendingDecisionCount > 0
+    }
 
     private var activeAttention: CasperAttentionKind? {
         state.isFocused ? nil : state.attention
     }
 
     private var badgeMood: CRTCasperBadgeView.Mood {
+        if !state.isFocused && hasPendingDecision {
+            return .needsInput
+        }
         if let attention = activeAttention {
             switch attention {
             case .needsInput: return .needsInput
@@ -38,8 +48,14 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
     }
 
     private var activeGlowTint: CasperPhosphorTint? {
+        if hasPendingDecision && !state.isFocused {
+            return .amber
+        }
         if let attention = activeAttention {
             return CasperTokens.tint(for: attention)
+        }
+        if hasPendingDecision {
+            return .amber
         }
         return state.isFocused ? .cyan : nil
     }
@@ -55,9 +71,17 @@ struct CasperPaneHeaderView<DragHandle: View>: View {
                 CRTCasperBadgeView(mood: badgeMood, size: .compact)
 
                 titleContent
-                    .frame(minWidth: 72, maxWidth: .infinity, alignment: .leading)
+                    .frame(minWidth: 112, maxWidth: .infinity, alignment: .leading)
 
-                if let attention = activeAttention {
+                if hasPendingDecision {
+                    CasperDecisionActionPill(
+                        count: state.pendingDecisionCount,
+                        primaryTitle: state.primaryDecisionTitle,
+                        isFocused: state.isFocused,
+                        onOpen: onOpenDecision ?? {}
+                    )
+                    .layoutPriority(2)
+                } else if let attention = activeAttention {
                     ViewThatFits(in: .horizontal) {
                         CasperAttentionPill(kind: attention)
                             .fixedSize()
@@ -200,15 +224,167 @@ struct CasperAttentionPill: View {
     }
 }
 
+struct CasperDecisionActionPill: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    let count: Int
+    let primaryTitle: String?
+    let isFocused: Bool
+    let onOpen: () -> Void
+
+    private var accent: Color {
+        CasperTokens.amber(colorScheme)
+    }
+
+    private var dotColor: Color {
+        CasperTokens.decisionBadgeDot(colorScheme)
+    }
+
+    private var labelColor: Color {
+        CasperTokens.decisionBadgeText(colorScheme)
+    }
+
+    private var fullLabel: String {
+        let noun = count == 1 ? "Decision" : "\(count) Decisions"
+        return "\(noun) · Open \(CasperDecisionShortcut.displayLabel)"
+    }
+
+    private var mediumLabel: String {
+        count == 1 ? "Decision · \(CasperDecisionShortcut.displayLabel)" : "Decisions (\(count))"
+    }
+
+    private var helpText: String {
+        if let primaryTitle, !primaryTitle.isEmpty {
+            return "\(primaryTitle) — Open in Igor Decision Stage (\(CasperDecisionShortcut.displayLabel))"
+        }
+        return "Open pending decision in Igor Decision Stage (\(CasperDecisionShortcut.displayLabel))"
+    }
+
+    var body: some View {
+        Button(action: onOpen) {
+            ViewThatFits(in: .horizontal) {
+                pillBody(text: fullLabel)
+                    .fixedSize()
+                pillBody(text: mediumLabel)
+                    .fixedSize()
+                pillBody(text: "\(count)")
+                    .fixedSize()
+            }
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(helpText)
+        .accessibilityLabel(fullLabel)
+    }
+
+    private func pillBody(text: String) -> some View {
+        let isDark = colorScheme == .dark
+        let topFill = isDark
+            ? accent.opacity(isHovered ? 0.30 : 0.22)
+            : Color(red: 0.99, green: 0.94, blue: 0.85).opacity(isHovered ? 1.0 : 0.96)
+        let bottomFill = isDark
+            ? accent.opacity(isHovered ? 0.16 : 0.10)
+            : Color(red: 0.98, green: 0.91, blue: 0.78).opacity(isHovered ? 1.0 : 0.94)
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 6, height: 6)
+            Text(verbatim: text)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(labelColor)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 7)
+        .frame(height: 18)
+        .background(
+            Capsule(style: .circular).fill(
+                LinearGradient(
+                    colors: [topFill, bottomFill],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
+        )
+        .overlay(
+            Capsule(style: .circular).stroke(
+                LinearGradient(
+                    colors: isDark
+                        ? [.white.opacity(isHovered ? 0.42 : 0.30), accent.opacity(isFocused ? 0.65 : 0.50)]
+                        : [dotColor.opacity(0.45), dotColor.opacity(isFocused ? 0.72 : 0.58)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                ),
+                lineWidth: 0.75
+            )
+        )
+    }
+}
+
+/// Passive warm-amber tab-bar badge aggregating pending Igor decisions across all splits in a Casper tab.
+struct CasperTabDecisionBadgeView: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let count: Int
+
+    var body: some View {
+        if count > 0 {
+            let isDark = colorScheme == .dark
+            let dotColor = CasperTokens.decisionBadgeDot(colorScheme)
+            let textColor = CasperTokens.decisionBadgeText(colorScheme)
+            let bgFill = CasperTokens.decisionTabBadgeFill(colorScheme)
+            HStack(alignment: .center, spacing: 3.5) {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 5.5, height: 5.5)
+                Text(verbatim: "\(count)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(textColor)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 5.5)
+            .frame(height: 16)
+            .background(
+                Capsule(style: .circular).fill(bgFill)
+            )
+            .overlay(
+                Capsule(style: .circular).stroke(
+                    dotColor.opacity(isDark ? 0.58 : 0.55),
+                    lineWidth: 0.75
+                )
+            )
+            .fixedSize()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(count) pending Igor decision\(count == 1 ? "" : "s")")
+        }
+    }
+}
+
 struct CasperPaneAttentionBorder: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let attention: CasperAttentionKind?
+    let pendingDecisionCount: Int
     let isFocused: Bool
 
+    init(
+        attention: CasperAttentionKind?,
+        pendingDecisionCount: Int = 0,
+        isFocused: Bool
+    ) {
+        self.attention = attention
+        self.pendingDecisionCount = pendingDecisionCount
+        self.isFocused = isFocused
+    }
+
+    private var effectiveAttention: CasperAttentionKind? {
+        if pendingDecisionCount > 0 { return .needsInput }
+        return attention
+    }
+
     var body: some View {
-        if !isFocused, let attention {
-            let accent = CasperTokens.accent(for: attention, scheme: colorScheme)
+        if !isFocused, let effectiveAttention {
+            let accent = CasperTokens.accent(for: effectiveAttention, scheme: colorScheme)
             ZStack(alignment: .top) {
                 Rectangle()
                     .inset(by: 0.5)
